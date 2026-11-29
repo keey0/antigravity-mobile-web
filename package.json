@@ -1,0 +1,33 @@
+{
+  "name": "antigravity-mobile-web",
+  "version": "1.0.0",
+  "description": "Mobile-first PWA Web Workbench for Google Antigravity CLI (agy acp) on Android Termux, featuring curated art themes (Morandi, Nordic Minimal, Liquid Glass, Art Deco).",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node agy-bridge.mjs",
+    "termux:start": "./scripts/antigravity-mobile start",
+    "termux:restart": "./scripts/antigravity-mobile restart",
+    "termux:stop": "./scripts/antigravity-mobile stop",
+    "termux:status": "./scripts/antigravity-mobile status"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "acp",
+    "termux",
+    "android",
+    "pwa",
+    "mobile-web",
+    "ai-coding",
+    "liquid-glass",
+    "morandi"
+  ]
+}

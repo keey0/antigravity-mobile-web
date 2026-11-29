@@ -1,0 +1,10 @@
+node_modules/
+*.log
+*.pid
+*.bak
+*.bak-*
+.DS_Store
+.env
+.env.*
+tmp/
+backup-*/

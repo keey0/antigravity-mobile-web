@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Antigravity Mobile Web launcher for Android Termux (default http://127.0.0.1:8080/)
+#
+# Usage: ./scripts/antigravity-mobile [start|restart|stop|status]
+# Env:
+#   AGY_ACP_WEB_PORT=8080         HTTP + WS(/acp) port
+#   AGY_ACP_WS_PORT=3000          Standalone WS port
+#   AGY_ACP_NO_OPEN=1             Start only without opening browser
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+export PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+export PATH="$PREFIX/bin:$HOME/.local/bin:$HOME/bin:$PATH"
+
+WEB_PORT="${AGY_ACP_WEB_PORT:-8080}"
+WS_PORT="${AGY_ACP_WS_PORT:-3000}"
+BRIDGE="$REPO_DIR/agy-bridge.mjs"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/antigravity-mobile-web"
+PID_FILE="$CACHE_DIR/bridge.pid"
+LOG="$CACHE_DIR/bridge.log"
+URL="http://127.0.0.1:${WEB_PORT}/"
+mkdir -p "$CACHE_DIR"
+
+health() { curl -fsS --max-time 3 "http://127.0.0.1:${WEB_PORT}/health" 2>/dev/null; }
+
+stop_bridge() {
+  if [ -f "$PID_FILE" ]; then
+    local pid
+    pid=$(cat "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 12); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.2
+      done
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+}
+
+CMD="${1:-start}"
+case "$CMD" in
+  stop)
+    stop_bridge
+    echo "antigravity-mobile stopped"
+    exit 0
+    ;;
+  status)
+    if out=$(health) && printf '%s' "$out" | grep -q '"ok":true'; then
+      echo "antigravity-mobile ok: $URL  ws=$WS_PORT  $out"
+      exit 0
+    fi
+    echo "antigravity-mobile stopped ($URL)"
+    exit 1
+    ;;
+  --restart|restart)
+    FORCE_RESTART=1
+    ;;
+  start|"")
+    FORCE_RESTART=0
+    ;;
+  *)
+    echo "Usage: $0 [start|restart|stop|status]" >&2
+    exit 2
+    ;;
+esac
+
+command -v agy >/dev/null 2>&1 || { echo "Error: 'agy' not found in PATH" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "Error: 'node' not found in PATH" >&2; exit 1; }
+[ -d "$REPO_DIR/node_modules/ws" ] || { echo "Error: dependencies missing. Run 'npm install' in $REPO_DIR first." >&2; exit 1; }
+
+if [ "$FORCE_RESTART" = "1" ] || ! health | grep -q '"ok":true'; then
+  termux-wake-lock >/dev/null 2>&1 || true
+  stop_bridge
+  sleep 0.4
+  AGY_ACP_WEB_PORT="$WEB_PORT" \
+  AGY_ACP_WS_PORT="$WS_PORT" \
+  AGY_ACP_WEB_DIR="$REPO_DIR/web" \
+    setsid nohup node "$BRIDGE" >>"$LOG" 2>&1 </dev/null &
+  echo $! >"$PID_FILE"
+  for _ in $(seq 1 25); do
+    health | grep -q '"ok":true' && break
+    sleep 0.5
+  done
+fi
+
+if ! health | grep -q '"ok":true'; then
+  echo "Failed to start Antigravity bridge. Log: $LOG" >&2
+  tail -n 10 "$LOG" >&2 2>/dev/null || true
+  exit 1
+fi
+
+if [ "${AGY_ACP_NO_OPEN:-0}" = "1" ]; then
+  echo "antigravity-mobile ok: $URL  ws=$WS_PORT"
+  exit 0
+fi
+
+if command -v termux-open-url >/dev/null 2>&1 && termux-open-url "$URL" >/dev/null 2>&1; then
+  echo "Opened Antigravity Mobile Web: $URL"
+  exit 0
+fi
+echo "Antigravity Mobile Web is running at: $URL"
