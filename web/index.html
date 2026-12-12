@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content">
-<meta id="themeColor" name="theme-color" content="#111214">
+<meta id="themeColor" name="theme-color" content="#F4F8FB">
 <title>Antigravity</title>
 <meta name="application-name" content="Antigravity">
 <meta name="description" content="Google Antigravity ACP 移动工作台">
@@ -17,40 +17,33 @@
 <link rel="stylesheet" href="/css/chat.css">
 <link rel="stylesheet" href="/css/sheets.css">
 <link rel="stylesheet" href="/css/sidebar.css">
+<link rel="stylesheet" href="/css/harness.css">
+<link rel="stylesheet" href="/css/desktop-settings.css">
+<link rel="stylesheet" href="/css/liquid-glass.css">
 </head>
-<body data-theme="graphite" data-accent="cobalt" class="no-glass">
+<body data-theme="glacier-light" data-accent="glacier">
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
   <defs>
-    <radialGradient id="agy-g-blue" cx="50%" cy="62%" r="60%">
-      <stop offset="0%" stop-color="#4285F4"/>
-      <stop offset="100%" stop-color="#2B74F5"/>
-    </radialGradient>
-    <radialGradient id="agy-g-green" cx="30%" cy="38%" r="42%">
-      <stop offset="0%" stop-color="#34A853" stop-opacity="0.95"/>
-      <stop offset="55%" stop-color="#34A853" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#34A853" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="agy-g-yellow" cx="48%" cy="17%" r="36%">
-      <stop offset="0%" stop-color="#FBBC04" stop-opacity="1"/>
-      <stop offset="55%" stop-color="#FBBC04" stop-opacity="0.65"/>
-      <stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="agy-g-red" cx="67%" cy="31%" r="38%">
-      <stop offset="0%" stop-color="#EA4335" stop-opacity="0.98"/>
-      <stop offset="55%" stop-color="#EA4335" stop-opacity="0.48"/>
-      <stop offset="100%" stop-color="#EA4335" stop-opacity="0"/>
-    </radialGradient>
+    <linearGradient id="agy-hero-grad" x1="12%" y1="8%" x2="88%" y2="92%">
+      <stop offset="0%" stop-color="var(--brand-stop-1, #0B1220)"/>
+      <stop offset="52%" stop-color="var(--brand-stop-2, #0E7490)"/>
+      <stop offset="100%" stop-color="var(--brand-stop-3, #22D3EE)"/>
+    </linearGradient>
+    <linearGradient id="agy-hero-sheen" x1="18%" y1="0%" x2="72%" y2="85%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="48%" stop-color="#67E8F9" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
     <clipPath id="agy-logo-clip">
       <path d="M50 14 C58 14 63 22 68 39 C73 55 78 68 86 78 C89 82 86 87 80 86 C73 84 67 73 62 63 C57 54 54 50 50 50 C46 50 43 54 38 63 C33 73 27 84 20 86 C14 87 11 82 14 78 C22 68 27 55 32 39 C37 22 42 14 50 14 Z"/>
     </clipPath>
-    <symbol id="i-agy" viewBox="0 0 100 100">
+    <symbol id="i-agy-hero" viewBox="0 0 100 100">
       <g clip-path="url(#agy-logo-clip)">
-        <rect x="0" y="0" width="100" height="100" fill="url(#agy-g-blue)"/>
-        <rect x="0" y="0" width="100" height="100" fill="url(#agy-g-green)"/>
-        <rect x="0" y="0" width="100" height="100" fill="url(#agy-g-red)"/>
-        <rect x="0" y="0" width="100" height="100" fill="url(#agy-g-yellow)"/>
+        <rect x="0" y="0" width="100" height="100" fill="url(#agy-hero-grad)"/>
+        <rect x="0" y="0" width="100" height="100" fill="url(#agy-hero-sheen)"/>
       </g>
     </symbol>
+    <symbol id="i-user" viewBox="0 0 20 20"><circle cx="10" cy="7.2" r="3.1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4.2 16.5c.9-2.8 3-4.2 5.8-4.2s4.9 1.4 5.8 4.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-chev-down" viewBox="0 0 20 20"><path d="M5 8l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-chev-right" viewBox="0 0 20 20"><path d="M8 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-chev-up" viewBox="0 0 20 20"><path d="M5 12l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -75,8 +68,8 @@
     <symbol id="i-tool" viewBox="0 0 20 20"><path d="M13.8 3.8a3.2 3.2 0 00-4 4.1L4 13.7 6.3 16l5.8-5.8a3.2 3.2 0 004.1-4l-2.1 2.1-2.6-.6-.6-2.6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
     <symbol id="i-download" viewBox="0 0 20 20"><path d="M10 3.4v9.2M6.4 9.4 10 13l3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 15.6h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-alert" viewBox="0 0 20 20"><path d="M10 3.2l7 12.2H3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10 8v3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="13.4" r=".9" fill="currentColor"/></symbol>
-    <symbol id="i-gauge" viewBox="0 0 20 20"><path d="M4 13.8a6.8 6.8 0 1112 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M10 11l3.2-3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="11.5" r="1.2" fill="currentColor"/></symbol>
-    <symbol id="i-db" viewBox="0 0 20 20"><ellipse cx="10" cy="5.3" rx="6.4" ry="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.6 5.3v9.4c0 1.44 2.87 2.6 6.4 2.6s6.4-1.16 6.4-2.6V5.3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.6 10c0 1.44 2.87 2.6 6.4 2.6s6.4-1.16 6.4-2.6" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 16 16"><path d="M3.4041 13.096C2.49514 12.187 1.87614 11.0288 1.62537 9.76798C1.37459 8.50716 1.50331 7.20028 1.99525 6.01261C2.48719 4.82494 3.32025 3.80981 4.3891 3.09557C5.45795 2.38134 6.71458 2.00008 8.0001 2C9.28563 2.00008 10.5423 2.38134 11.6111 3.09557C12.68 3.80981 13.513 4.82494 14.005 6.01261C14.4969 7.20028 14.6256 8.50716 14.3748 9.76798C14.1241 11.0288 13.5051 12.187 12.5961 13.096" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><path d="M8 8.49994L11.6114 4.88855" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><circle cx="8" cy="8.5" r="1.25" fill="currentColor"/></symbol>
+    <symbol id="i-db" viewBox="0 0 16 16"><path d="M13.1967 5.1869C13.7232 4.77378 14.0003 4.30517 14.0001 3.82819C14.0003 3.3512 13.7232 2.88259 13.1967 2.46947C12.6702 2.05635 11.9128 1.71328 11.0006 1.47475C10.0885 1.23621 9.05371 1.11062 8.00039 1.1106C6.94707 1.11057 5.9123 1.23612 5.00009 1.47461C4.08742 1.71301 3.32948 2.05604 2.80249 2.46919C2.2755 2.88235 1.99805 3.35106 1.99805 3.82819C1.99805 4.30531 2.2755 4.77402 2.80249 5.18718C3.32948 5.60033 4.08742 5.94336 5.00009 6.18176C5.9123 6.42025 6.94707 6.5458 8.00039 6.54578C9.05371 6.54575 10.0885 6.42016 11.0006 6.18163C11.9128 5.94309 12.6702 5.60002 13.1967 5.1869Z" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2 3.80371V11.7848" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><path d="M14 3.80371V11.7848" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><path d="M2 7.81396C2 8.60524 2.63214 9.36411 3.75736 9.92363C4.88258 10.4832 6.4087 10.7975 8 10.7975C9.5913 10.7975 11.1174 10.4832 12.2426 9.92363C13.3679 9.36411 14 8.60524 14 7.81396" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2 11.7847C2 12.6081 2.63214 13.3977 3.75736 13.98C4.88258 14.5622 6.4087 14.8893 8 14.8893C9.5913 14.8893 11.1174 14.5622 12.2426 13.98C13.3679 13.3977 14 12.6081 14 11.7847" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
     <symbol id="i-slash" viewBox="0 0 20 20"><path d="M12.8 3.4L7.2 16.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M9.3 6.4h3.1M7.6 13.6h3.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity=".6"/></symbol>
     <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9.2v4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="6.5" r=".95" fill="currentColor"/></symbol>
     <symbol id="i-brain" viewBox="0 0 20 20"><path d="M10 5.5a2.5 2.5 0 00-4.6-1.4A2.6 2.6 0 003.6 8a2.7 2.7 0 00.3 4.5A2.6 2.6 0 006.5 15a2.5 2.5 0 003.5-.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 5.5a2.5 2.5 0 014.6-1.4A2.6 2.6 0 0116.4 8a2.7 2.7 0 01-.3 4.5A2.6 2.6 0 0113.5 15a2.5 2.5 0 01-3.5-.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 5.5v9.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
@@ -96,20 +89,29 @@
     <symbol id="i-bell" viewBox="0 0 20 20"><path d="M5.2 8.8a4.8 4.8 0 019.6 0c0 3.2 1.4 4.4 1.8 4.8H3.4c.4-.4 1.8-1.6 1.8-4.8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.3 15.6a1.8 1.8 0 003.4 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-cpu" viewBox="0 0 20 20"><rect x="5.4" y="5.4" width="9.2" height="9.2" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="8.2" y="8.2" width="3.6" height="3.6" rx=".6" fill="currentColor" opacity=".35"/><path d="M8 2.8v2.6M12 2.8v2.6M8 14.6v2.6M12 14.6v2.6M2.8 8h2.6M2.8 12h2.6M14.6 8h2.6M14.6 12h2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
     <symbol id="i-external" viewBox="0 0 20 20"><path d="M11 4.2h4.8V9M15.6 4.4L9.2 10.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.8 11.8v3a1.4 1.4 0 01-1.4 1.4H5.2a1.4 1.4 0 01-1.4-1.4V6.6a1.4 1.4 0 011.4-1.4h3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2.7l6.1 2.2v4.5c0 3.7-2.5 6.6-6.1 7.9-3.6-1.3-6.1-4.2-6.1-7.9V4.9z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7.1 9.9l2 2 3.9-4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 20 20"><path d="M7 3.2v3.1M13 3.2v3.1M5.6 6.3h8.8v2.6a4.4 4.4 0 01-8.8 0z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 13.3v3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-key" viewBox="0 0 20 20"><circle cx="7" cy="10" r="3.1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.1 10H17M14.4 10v2.4M16.2 10v1.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 20 20"><path d="M10 3l7 3.4-7 3.4-7-3.4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.6 10.2L10 13.3l6.4-3.1M3.6 13.6L10 16.7l6.4-3.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="b-openai" viewBox="0 0 24 24"><g fill="currentColor" fill-rule="evenodd"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></g></symbol>
     <symbol id="b-grok" viewBox="0 0 24 24"><g fill="currentColor" fill-rule="evenodd"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"/></g></symbol>
   </defs>
 </svg>
 
 <header id="topbar" class="topbar">
-  <button id="btnMenu" class="icon-btn" title="会话列表" aria-label="会话列表" type="button">
+  <button id="btnMenu" class="icon-btn lg-glass" data-lg="capsule" title="会话列表" aria-label="会话列表" type="button">
     <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-menu"/></svg>
   </button>
-  <div class="topbar-center">
+  <div class="topbar-center lg-glass" data-lg="capsule">
     <span id="conn" class="status-dot" title="连接状态"></span>
+    <span id="topProject" class="topbar-project"></span>
+    <span id="topProjectSep" class="topbar-sep" aria-hidden="true">/</span>
     <span id="sessName" class="topbar-title hidden">新会话</span>
   </div>
-  <div class="topbar-actions">
+  <div class="topbar-actions lg-glass" data-lg="capsule">
+    <button id="btnPalette" class="icon-btn" title="命令面板 (⌘K)" aria-label="命令面板" type="button">
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-search"/></svg>
+    </button>
     <button id="btnSidebar" class="icon-btn sidebar-toggle-btn" title="文档与产物侧边栏" aria-label="文档与产物侧边栏" type="button">
       <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-sidebar"/></svg>
       <span id="sidebarBadge" class="icon-badge hidden" aria-hidden="true"></span>
@@ -120,15 +122,16 @@
   </div>
 </header>
 
-<div id="connBanner" class="connbanner hidden" role="alert">
+<div id="connBanner" class="connbanner lg-glass hidden" data-lg="popover" role="alert">
   <span aria-hidden="true"><svg width="15" height="15" viewBox="0 0 20 20"><use href="#i-alert"/></svg></span>
-  <span class="cbtext">连不上本地 ACP 桥 · 请在 Termux 运行 ./scripts/antigravity-mobile</span>
+  <span class="cbtext">连不上本地 ACP 桥 · 后台可能已休眠</span>
+  <a id="connWake" class="cbretry cbwake" href="intent://wake?service=agy#Intent;scheme=panelwidget;package=com.termux.panelwidget;end">一键唤醒</a>
   <button id="connRetry" class="cbretry" type="button">重连</button>
 </div>
 
 <div id="appShell" class="app-shell">
   <div class="workspace-col">
-    <div id="findbar" class="findbar hidden" role="search" aria-label="在对话中查找">
+    <div id="findbar" class="findbar lg-glass hidden" data-lg="popover" role="search" aria-label="在对话中查找">
       <svg class="find-ico" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-search"/></svg>
       <input id="findInput" class="find-input" type="search" placeholder="在对话中查找…" autocomplete="off" aria-label="查找内容">
       <span id="findCount" class="find-count tnum">0 / 0</span>
@@ -140,49 +143,54 @@
     <main id="chat">
       <div id="empty" class="empty">
         <div class="empty-hero">
-          <div class="empty-mark" aria-hidden="true">
-            <svg width="42" height="42" viewBox="0 0 100 100"><use href="#i-agy"/></svg>
+          <div class="empty-brand" aria-hidden="true">
+            <svg class="empty-brand-mark" width="52" height="52" viewBox="0 0 100 100"><use href="#i-agy-hero"/></svg>
+            <span class="empty-brand-word">Antigravity</span>
           </div>
           <h1 id="emptyGreeting">有什么想一起写的吗？</h1>
-          <button id="emptyMetaPill" type="button" aria-label="查看使用额度">
-            <span id="emptyMetaText">~/antigravity</span>
+          <button id="emptyMetaPill" class="lg-glass" data-lg="pill" type="button" aria-label="查看使用额度">
+            <span id="emptyMetaText">~/workspace</span>
           </button>
-          <div class="empty-quick-row">
-            <button id="emptyWsBtn" class="empty-quick-chip" type="button" aria-label="切换工作区">
-              <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-workspace"/></svg>
-              <span id="emptyWsVal">~/antigravity</span>
-            </button>
-            <button id="emptyModeBtn" class="empty-quick-chip" type="button" aria-label="切换思考强度">
-              <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-brain"/></svg>
-              <span id="emptyModeVal">自动思考</span>
-            </button>
-          </div>
         </div>
       </div>
       <div id="sessionLoading" class="session-loading hidden" aria-live="polite">
-        <span class="session-loading-spin" aria-hidden="true"></span>
-        <span id="sessionLoadingText">正在加载历史会话…</span>
+        <div class="session-loading-head">
+          <span class="session-loading-spin" aria-hidden="true"></span>
+          <span id="sessionLoadingText">正在加载历史会话…</span>
+        </div>
+        <div class="session-skeleton" aria-hidden="true">
+          <i class="sk-line w-38"></i>
+          <i class="sk-line w-72"></i>
+          <i class="sk-line w-56"></i>
+          <i class="sk-block"></i>
+          <i class="sk-line w-64"></i>
+        </div>
+        <div class="session-loading-actions">
+          <button id="sessionLoadNew" class="sd-small-btn" type="button">取消并新建</button>
+          <button id="sessionLoadRetry" class="sd-small-btn" type="button">重试</button>
+        </div>
       </div>
       <div id="msgs"></div>
       <div id="typing" class="typing hidden"><span></span><span></span><span></span></div>
+      <div class="chat-tail-pad" aria-hidden="true"></div>
     </main>
 
-    <div id="approvalBar" class="approval-card hidden" role="alertdialog" aria-label="工具执行授权"></div>
+    <div id="approvalBar" class="approval-card lg-glass hidden" data-lg="dock" role="alertdialog" aria-label="工具执行授权"></div>
 
-    <button id="toBottom" class="to-bottom hidden" type="button"><svg width="12" height="12" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-down"/></svg><span>回到底部</span></button>
+    <button id="toBottom" class="to-bottom lg-glass hidden" data-lg="pill" type="button"><svg width="12" height="12" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-down"/></svg><span>回到底部</span></button>
 
     <footer id="composer" class="composer">
-      <div id="queueBar" class="queue-bar hidden" role="status">
-        <span class="queue-badge">已排队</span>
+      <div id="queueBar" class="queue-bar lg-glass hidden" data-lg="dock" role="status">
+        <span id="queueBadge" class="queue-badge">已排队</span>
         <span id="queueText" class="queue-text"></span>
         <button id="queueEdit" class="queue-act" type="button">编辑</button>
         <button id="queueCancel" class="queue-act" type="button">取消</button>
       </div>
-      <div id="suggestMenu" class="suggest-menu hidden" role="listbox" aria-label="快捷联想">
+      <div id="suggestMenu" class="suggest-menu lg-glass hidden" data-lg="popover" role="listbox" aria-label="快捷联想">
         <div id="suggestHead" class="suggest-head"><span>快捷联想</span><span id="suggestCount" class="tnum"></span></div>
         <div id="suggestList"></div>
       </div>
-      <div class="composer-card">
+      <div class="composer-card lg-glass" data-lg="dock">
         <div id="attachTray" class="attach-tray hidden"><div id="attachTrayScroll" class="tray-scroll"></div><span id="attachCount" class="attach-count hidden"></span></div>
         <textarea id="input" class="composer-input" rows="1" placeholder="给 Antigravity 发消息…" enterkeyhint="send" aria-label="消息输入"></textarea>
         <div class="composer-toolbar">
@@ -194,11 +202,12 @@
               <span id="modelPillLabel" class="model-pill-label">连接中…</span>
               <svg class="model-pill-chev" width="12" height="12" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-down"/></svg>
             </button>
+            <button id="thoughtPill" class="thought-pill hidden" type="button" aria-label="切换思考强度" aria-haspopup="listbox" aria-expanded="false" title="思考强度">
+              <span id="thoughtPillLabel" class="thought-pill-label">自动</span>
+              <svg class="thought-pill-chev" width="11" height="11" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-down"/></svg>
+            </button>
           </div>
           <div class="composer-tools-right">
-            <button id="btnQuickSlash" class="cbar-icon-btn cbar-icon-subtle" type="button" aria-label="斜杠命令" title="斜杠命令">
-              <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-slash"/></svg>
-            </button>
             <button id="send" class="send-btn" type="button" aria-label="发送" disabled>
               <span class="send-face">
                 <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-arrow-up"/></svg>
@@ -213,16 +222,16 @@
         </div>
       </div>
       <div id="telemetryBar" class="telemetry-bar hidden">
-        <button id="telStatsBtn" class="tel-pill hidden" type="button" title="会话统计">
-          <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-gauge"/></svg>
+        <button id="telStatsBtn" class="tel-pill hidden" type="button" title="生成速度">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-gauge"/></svg>
           <span id="telStatsText" class="tel-label tnum"></span>
         </button>
-        <button id="telUsageBtn" class="tel-pill hidden" type="button" title="上下文与用量">
-          <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-db"/></svg>
+        <button id="telUsageBtn" class="tel-pill hidden" type="button" title="Token 用量与缓存命中">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><use href="#i-db"/></svg>
           <span id="telUsageText" class="tel-label tnum"></span>
           <span id="telUsageAlert" class="tel-alert hidden"></span>
         </button>
-        <button id="telCtxBtn" class="tel-pill tel-ctx-pill hidden" type="button" title="剩余上下文">
+        <button id="telCtxBtn" class="tel-pill tel-ctx-pill hidden" type="button" title="上下文占用">
           <svg class="tel-ctx-svg" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
             <circle class="tel-ctx-track" cx="7" cy="7" r="5.5" fill="none" stroke-width="2"/>
             <circle id="telCtxRingFill" class="tel-ctx-fill" cx="7" cy="7" r="5.5" fill="none" stroke-width="2"/>
@@ -348,7 +357,7 @@
 
 <!-- 专注模型选择器 -->
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="选择模型">
-  <div class="sheet-panel model-sheet-panel" tabindex="-1">
+  <div class="sheet-panel model-sheet-panel lg-glass" data-lg="sheet" tabindex="-1">
     <div class="sheet-grab" aria-hidden="true"></div>
     <div class="sheet-head model-sheet-head">
       <div class="sheet-head-copy">
@@ -364,10 +373,6 @@
     </div>
 
     <div id="modelControls" class="model-controls">
-      <div id="levelTools" class="model-level-bar">
-        <span class="level-label">思考深度</span>
-        <div id="levelList" class="segmented level-segmented" role="group" aria-label="思考强度"></div>
-      </div>
       <div class="model-filter-bar">
         <div id="modelGroupTabs" class="model-group-tabs" role="tablist" aria-label="模型分组">
           <button class="mg-tab active" type="button" data-mg="all" role="tab" aria-selected="true">全部</button>
@@ -383,28 +388,15 @@
       </div>
     </div>
 
-    <div class="sheet-body model-sheet-body">
+    <div class="sheet-body model-sheet-body last">
       <div id="modelList"></div>
-    </div>
-
-    <div id="modelHeroCard" class="sheet-footer model-sheet-foot">
-      <div id="defaultModelBar" class="model-foot-default">
-        <div class="model-foot-info">
-          <span class="model-foot-k">新会话默认</span>
-          <span id="defaultModelText" class="model-foot-v">跟随后端</span>
-        </div>
-        <div class="model-foot-btns">
-          <button id="btnSetCurrentDefault" class="model-def-chip" type="button">设为当前</button>
-          <button id="btnClearDefault" class="model-def-chip muted hidden" type="button">重置</button>
-        </div>
-      </div>
     </div>
   </div>
 </div>
 
 <!-- 使用额度面板（账号 · Gemini 1P 5h/周 · 3P · 模型明细） -->
 <div id="consoleSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="使用额度">
-  <div class="sheet-panel" tabindex="-1">
+  <div class="sheet-panel lg-glass" data-lg="sheet" tabindex="-1">
     <div class="sheet-grab" aria-hidden="true"></div>
     <div class="sheet-head">
       <div class="sheet-head-copy">
@@ -430,7 +422,7 @@
 
 <!-- 产物 / Diff / 规则阅读弹窗 -->
 <div id="artifactSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="文件预览">
-  <div class="sheet-panel" tabindex="-1">
+  <div class="sheet-panel lg-glass" data-lg="sheet" tabindex="-1">
     <div class="sheet-grab" aria-hidden="true"></div>
     <div class="sheet-head">
       <div class="sheet-head-copy">
@@ -453,7 +445,7 @@
 <!-- 「+」号统一扩展菜单 -->
 <div id="attachSheet" class="attach-layer hidden" role="dialog" aria-label="扩展功能与附件">
   <div class="ap-scrim"></div>
-  <div class="action-panel">
+  <div class="action-panel lg-glass" data-lg="sheet">
     <div class="action-head">
       <span>添加与扩展操作</span>
       <button id="asheetClose" class="action-close" type="button" aria-label="关闭面板"><svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-x"/></svg></button>
@@ -474,10 +466,14 @@
     </div>
     <div class="action-section-label">执行模式</div>
     <div id="asheetModeSeg" class="mode-pills" role="group" aria-label="执行模式"></div>
+    <div class="action-section-label">权限预设</div>
+    <div id="asheetPermSeg" class="mode-pills" role="group" aria-label="权限预设"></div>
+    <div class="action-section-label">切换工作区（新建对话）</div>
+    <div id="asheetWsSeg" class="ws-pills action-ws-pills" role="group" aria-label="切换工作区"></div>
     <div class="action-section-label">扩展与上下文</div>
     <button id="asheetWs" class="action-row" type="button">
       <span class="action-ico tone-accent" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 20 20"><use href="#i-folder"/></svg></span>
-      <span class="action-copy"><span class="action-title">工作区与产物</span><span id="asheetWsVal" class="action-desc">~/antigravity</span></span>
+      <span class="action-copy"><span class="action-title">工作区与产物</span><span id="asheetWsVal" class="action-desc">~/workspace</span></span>
       <svg class="action-chev" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
     </button>
     <button id="asheetAt" class="action-row" type="button">
@@ -500,8 +496,8 @@
 
 <!-- 设置页（一级分类目录 → 二级详情页） -->
 <div id="appearance" class="sheet hidden" role="dialog" aria-modal="true" aria-label="设置">
-  <div class="sheet-panel settings-panel fullscreen-sheet">
-    <div class="sheet-head settings-topbar">
+  <div class="sheet-panel settings-panel fullscreen-sheet lg-glass" data-lg="sheet">
+    <div class="sheet-head settings-topbar lg-glass" data-lg="bar">
       <button id="settingsBack" class="sheet-close settings-back-btn hidden" type="button" aria-label="返回设置主页">
         <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-arrow-left"/></svg>
       </button>
@@ -516,15 +512,14 @@
     </div>
 
     <div class="sheet-body settings-scroll last">
+      <nav id="settingsRail" class="settings-rail" aria-label="设置分类"></nav>
       <div class="settings-inner">
         <!-- 一级页面：账号摘要 + 子分类入口 -->
         <div id="settingsHome" class="settings-home">
           <section class="set-group">
             <div id="settingsAccountCard" class="set-card settings-profile-card">
               <div class="settings-profile-head">
-                <div class="set-account-avatar" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 100 100"><use href="#i-agy"/></svg>
-                </div>
+                <div id="setAccAvatar" class="set-account-avatar" aria-hidden="true">A</div>
                 <div class="settings-profile-meta">
                   <div class="settings-profile-top">
                     <span id="setAccEmail">本地工作区</span>
@@ -541,28 +536,44 @@
           </section>
 
           <section class="set-group">
-            <div class="set-group-title">通用设置</div>
+            <div class="set-group-title">账户与核心</div>
             <div class="set-card settings-cat-card">
+              <button class="settings-cat-row" type="button" data-scat="account">
+                <span class="settings-cat-ico tone-account" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-user"/></svg></span>
+                <span class="settings-cat-main">
+                  <span class="settings-cat-name">账户与订阅</span>
+                  <span class="settings-cat-desc" id="catSummaryAccount">Google 账号 · 配额 · 遥测与远程访问</span>
+                </span>
+                <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
+              </button>
+              <button class="settings-cat-row" type="button" data-scat="general">
+                <span class="settings-cat-ico tone-general" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-shield"/></svg></span>
+                <span class="settings-cat-main">
+                  <span class="settings-cat-name">通用与权限</span>
+                  <span class="settings-cat-desc" id="catSummaryGeneral">界面布局 · 权限预设 · Allow / Ask / Deny</span>
+                </span>
+                <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
+              </button>
               <button class="settings-cat-row" type="button" data-scat="visual">
                 <span class="settings-cat-ico tone-visual" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-palette"/></svg></span>
                 <span class="settings-cat-main">
-                  <span class="settings-cat-name">外观</span>
-                  <span class="settings-cat-desc" id="catSummaryVisual">主题配色 · 排版密度 · 玻璃与动效</span>
+                  <span class="settings-cat-name">外观与布局</span>
+                  <span class="settings-cat-desc" id="catSummaryVisual">主题风格 · 强调色 · 排版与动效</span>
                 </span>
                 <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
               </button>
               <button class="settings-cat-row" type="button" data-scat="model">
                 <span class="settings-cat-ico tone-model" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-brain"/></svg></span>
                 <span class="settings-cat-main">
-                  <span class="settings-cat-name">模型与对话</span>
-                  <span class="settings-cat-desc" id="catSummaryModel">默认模型 · 思考强度 · 交互行为</span>
+                  <span class="settings-cat-name">模型与配额</span>
+                  <span class="settings-cat-desc" id="catSummaryModel">默认模型 · 思考强度 · 自动压缩</span>
                 </span>
                 <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
               </button>
               <button class="settings-cat-row" type="button" data-scat="workspace">
                 <span class="settings-cat-ico tone-workspace" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-workspace"/></svg></span>
                 <span class="settings-cat-main">
-                  <span class="settings-cat-name">工作区与数据</span>
+                  <span class="settings-cat-name">项目与工作区</span>
                   <span class="settings-cat-desc" id="catSummaryWorkspace">默认目录 · 本地缓存 · 重置</span>
                 </span>
                 <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
@@ -571,12 +582,34 @@
           </section>
 
           <section class="set-group">
-            <div class="set-group-title">系统与服务</div>
+            <div class="set-group-title">能力与扩展</div>
+            <div class="set-card settings-cat-card">
+              <button class="settings-cat-row" type="button" data-scat="customizations">
+                <span class="settings-cat-ico tone-custom" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-plug"/></svg></span>
+                <span class="settings-cat-main">
+                  <span class="settings-cat-name">定制与扩展</span>
+                  <span class="settings-cat-desc" id="catSummaryCustomizations">MCP · Skills · 自定义 Agent · Rules</span>
+                </span>
+                <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
+              </button>
+              <button class="settings-cat-row" type="button" data-scat="browser">
+                <span class="settings-cat-ico tone-browser" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-globe"/></svg></span>
+                <span class="settings-cat-main">
+                  <span class="settings-cat-name">浏览器与联网</span>
+                  <span class="settings-cat-desc" id="catSummaryBrowser">浏览器工具 · JS 策略 · CDP 通道</span>
+                </span>
+                <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
+              </button>
+            </div>
+          </section>
+
+          <section class="set-group">
+            <div class="set-group-title">运行与维护</div>
             <div class="set-card settings-cat-card">
               <button class="settings-cat-row" type="button" data-scat="notify">
                 <span class="settings-cat-ico tone-notify" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-bell"/></svg></span>
                 <span class="settings-cat-main">
-                  <span class="settings-cat-name">保活与通知</span>
+                  <span class="settings-cat-name">通知与保活</span>
                   <span class="settings-cat-desc" id="catSummaryNotify">Android 推送 · 免打扰 · 屏幕常亮</span>
                 </span>
                 <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
@@ -584,14 +617,22 @@
               <button class="settings-cat-row" type="button" data-scat="system">
                 <span class="settings-cat-ico tone-system" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-cpu"/></svg></span>
                 <span class="settings-cat-main">
-                  <span class="settings-cat-name">系统与生态</span>
-                  <span class="settings-cat-desc" id="catSummarySystem">桥接状态 · Git · MCP 与 Skills</span>
+                  <span class="settings-cat-name">应用与系统</span>
+                  <span class="settings-cat-desc" id="catSummarySystem">桥接状态 · 工作区 · 服务维护</span>
+                </span>
+                <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
+              </button>
+              <button class="settings-cat-row" type="button" data-scat="about">
+                <span class="settings-cat-ico tone-about" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-info"/></svg></span>
+                <span class="settings-cat-main">
+                  <span class="settings-cat-name">关于与桌面对照</span>
+                  <span class="settings-cat-desc" id="catSummaryAbout">桌面功能地图 · 快捷键 · 版本与来源</span>
                 </span>
                 <svg class="settings-cat-chev" width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
               </button>
             </div>
           </section>
-          <div class="settings-version-foot">Antigravity ACP Web · UI v21</div>
+          <div class="settings-version-foot">Antigravity ACP Web · UI v22 · 桌面设置中心</div>
         </div>
 
         <!-- 二级页面：按所选子分类渲染对应板块 -->
@@ -605,39 +646,48 @@
                   <span class="vlp-pill" id="vlpThemeBadge">Datum</span>
                 </div>
                 <div class="vlp-chat">
-                  <div class="vlp-user">艺术策展主题 · 色彩、材质与层次联动</div>
+                  <div class="vlp-user">液态玻璃外壳 · 主题配色与层次联动</div>
                   <div class="vlp-ai">
-                    <span class="vlp-code"><em class="tok-k">const</em> style = <em class="tok-s">"curated"</em>;</span>
+                    <span class="vlp-code"><em class="tok-k">const</em> glass = <em class="tok-s">"refract"</em>;</span>
                     <span class="vlp-btn">应用</span>
                   </div>
                 </div>
               </div>
             </section>
             <section class="set-group">
-              <div class="set-group-title">艺术高定主题</div>
-              <div class="set-card">
-                <div class="set-row col">
-                  <div class="theme-grid art-theme-grid" id="artThemeSeg">
-                    <button class="theme-card" type="button" data-v="morandi"><span class="theme-swatch th-morandi"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">莫兰迪哑光</span><span class="theme-sub">雾灰纸卡 · 柔雅护眼</span></button>
-                    <button class="theme-card" type="button" data-v="nordic"><span class="theme-swatch th-nordic"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">北欧冷冽极简</span><span class="theme-sub">冰川水泥 · 香槟金线</span></button>
-                    <button class="theme-card" type="button" data-v="liquid-glass"><span class="theme-swatch th-liquid-glass"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">苹果液态玻璃</span><span class="theme-sub">晶透折射 · 光学高光</span></button>
-                    <button class="theme-card" type="button" data-v="art-deco"><span class="theme-swatch th-art-deco"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">装饰艺术</span><span class="theme-sub">翡翠丝绒 · 鎏金几何</span></button>
-                  </div>
-                </div>
-              </div>
-            </section>
-            <section class="set-group">
-              <div class="set-group-title">经典基础底座</div>
-              <div class="set-card">
-                <div class="set-row col">
-                  <div class="theme-grid" id="themeSeg">
-                    <button class="theme-card" type="button" data-v="graphite"><span class="theme-swatch th-graphite"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">阳极石墨</span><span class="theme-sub">中性暗灰</span></button>
-                    <button class="theme-card" type="button" data-v="oled-ink"><span class="theme-swatch th-oled-ink"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">墨玉纯黑</span><span class="theme-sub">OLED 纯黑</span></button>
-                    <button class="theme-card" type="button" data-v="warm-slate"><span class="theme-swatch th-warm-slate"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">焙石暖夜</span><span class="theme-sub">暖调护眼</span></button>
-                    <button class="theme-card" type="button" data-v="alabaster"><span class="theme-swatch th-alabaster"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">釉白瓷面</span><span class="theme-sub">冷白日光</span></button>
-                    <button class="theme-card" type="button" data-v="linen"><span class="theme-swatch th-linen"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span><span class="theme-name">宣纸素笺</span><span class="theme-sub">温润纸感</span></button>
-                    <button class="theme-card" type="button" data-v="auto"><span class="theme-swatch th-auto"></span><span class="theme-name">跟随系统</span><span class="theme-sub">自动切换</span></button>
-                  </div>
+              <div class="set-group-title">主题风格</div>
+              <div class="set-card theme-list-card">
+                <div class="theme-list" id="themeSeg" role="radiogroup" aria-label="界面主题">
+                  <button class="theme-list-row" type="button" role="radio" aria-checked="false" data-v="glacier-light">
+                    <span class="theme-swatch th-glacier-light"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span>
+                    <span class="theme-list-meta"><span class="theme-list-top"><span class="theme-list-name">冰川净白</span><span class="theme-list-mode">浅色</span></span><span class="theme-list-sub">纯白内容面 · 淡冰川底色 · 清爽青蓝点缀</span></span>
+                    <span class="theme-list-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 20 20"><use href="#i-check"/></svg></span>
+                  </button>
+                  <button class="theme-list-row" type="button" role="radio" aria-checked="false" data-v="glacier-dark">
+                    <span class="theme-swatch th-glacier-dark"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span>
+                    <span class="theme-list-meta"><span class="theme-list-top"><span class="theme-list-name">黑曜夜幕</span><span class="theme-list-mode">深色</span></span><span class="theme-list-sub">经典近黑底色 · 冰川青点缀</span></span>
+                    <span class="theme-list-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 20 20"><use href="#i-check"/></svg></span>
+                  </button>
+                  <button class="theme-list-row" type="button" role="radio" aria-checked="false" data-v="oled-ink">
+                    <span class="theme-swatch th-oled-ink"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span>
+                    <span class="theme-list-meta"><span class="theme-list-top"><span class="theme-list-name">墨玉纯黑</span><span class="theme-list-mode">深色</span></span><span class="theme-list-sub">OLED 纯黑 · 高对比夜景</span></span>
+                    <span class="theme-list-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 20 20"><use href="#i-check"/></svg></span>
+                  </button>
+                  <button class="theme-list-row" type="button" role="radio" aria-checked="false" data-v="alabaster">
+                    <span class="theme-swatch th-alabaster"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span>
+                    <span class="theme-list-meta"><span class="theme-list-top"><span class="theme-list-name">瓷白素净</span><span class="theme-list-mode">浅色</span></span><span class="theme-list-sub">中性纯白 · 无冷暖倾向</span></span>
+                    <span class="theme-list-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 20 20"><use href="#i-check"/></svg></span>
+                  </button>
+                  <button class="theme-list-row" type="button" role="radio" aria-checked="false" data-v="graphite">
+                    <span class="theme-swatch th-graphite"><i class="ts-bub"></i><i class="ts-code"></i><i class="ts-bar"></i></span>
+                    <span class="theme-list-meta"><span class="theme-list-top"><span class="theme-list-name">阳极石墨</span><span class="theme-list-mode">深色</span></span><span class="theme-list-sub">中性暗灰 · 沉稳耐看</span></span>
+                    <span class="theme-list-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 20 20"><use href="#i-check"/></svg></span>
+                  </button>
+                  <button class="theme-list-row" type="button" role="radio" aria-checked="false" data-v="auto">
+                    <span class="theme-swatch th-auto"></span>
+                    <span class="theme-list-meta"><span class="theme-list-top"><span class="theme-list-name">跟随系统</span><span class="theme-list-mode">自动</span></span><span class="theme-list-sub">随系统深浅模式自动切换</span></span>
+                    <span class="theme-list-check" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 20 20"><use href="#i-check"/></svg></span>
+                  </button>
                 </div>
               </div>
             </section>
@@ -646,14 +696,12 @@
               <div class="set-card">
                 <div class="set-row col">
                   <div class="accent-grid" id="accentSeg">
-                    <button class="accent-card" type="button" data-v="champagne"><span class="accent-chip-grad sw-champagne"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">香槟鎏金</span><span class="accent-chip-sub">北欧 / 装饰艺术</span></span></button>
-                    <button class="accent-card" type="button" data-v="mist-blue"><span class="accent-chip-grad sw-mist-blue"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">莫兰迪雾蓝</span><span class="accent-chip-sub">哑光灰蓝</span></span></button>
-                    <button class="accent-card" type="button" data-v="cobalt"><span class="accent-chip-grad sw-cobalt"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">冰晶蔚蓝</span><span class="accent-chip-sub">液态玻璃 · 清透</span></span></button>
-                    <button class="accent-card" type="button" data-v="verdigris"><span class="accent-chip-grad sw-verdigris"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">松石铜绿</span><span class="accent-chip-sub">矿物青绿</span></span></button>
-                    <button class="accent-card" type="button" data-v="brass"><span class="accent-chip-grad sw-brass"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">琥珀暖金</span><span class="accent-chip-sub">温润仪金</span></span></button>
-                    <button class="accent-card" type="button" data-v="cinnabar"><span class="accent-chip-grad sw-cinnabar"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">朱砂信号</span><span class="accent-chip-sub">明润赤红</span></span></button>
+                    <button class="accent-card" type="button" data-v="glacier"><span class="accent-chip-grad sw-glacier"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">冰川青</span><span class="accent-chip-sub">清爽浅青默认</span></span></button>
+                    <button class="accent-card" type="button" data-v="sky"><span class="accent-chip-grad sw-sky"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">晴空浅蓝</span><span class="accent-chip-sub">清澈天蓝</span></span></button>
+                    <button class="accent-card" type="button" data-v="cobalt"><span class="accent-chip-grad sw-cobalt"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">钴蓝刻度</span><span class="accent-chip-sub">经典深蓝</span></span></button>
+                    <button class="accent-card" type="button" data-v="verdigris"><span class="accent-chip-grad sw-verdigris"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">松石青绿</span><span class="accent-chip-sub">矿物青绿</span></span></button>
                     <button class="accent-card" type="button" data-v="iris"><span class="accent-chip-grad sw-iris"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">鸢尾靛紫</span><span class="accent-chip-sub">柔和紫罗兰</span></span></button>
-                    <button class="accent-card" type="button" data-v="mono"><span class="accent-chip-grad sw-mono"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">钛银墨黑</span><span class="accent-chip-sub">无彩专注</span></span></button>
+                    <button class="accent-card" type="button" data-v="mono"><span class="accent-chip-grad sw-mono"><svg class="sw-check" width="13" height="13" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-check"/></svg></span><span class="accent-chip-meta"><span class="accent-chip-name">无彩墨白</span><span class="accent-chip-sub">纯粹黑白</span></span></button>
                   </div>
                 </div>
               </div>
@@ -684,6 +732,14 @@
                   <span class="set-row-main"><span class="set-row-label">默认展开思考过程</span><span class="set-row-desc">新消息到达时直接展示模型推理链路</span></span>
                   <span class="toggle" aria-hidden="true"><i></i></span>
                 </button>
+                <button class="set-row switch-row" id="translateThinkingToggle" type="button" role="switch" aria-checked="true">
+                  <span class="set-row-main"><span class="set-row-label">自动翻译思考过程</span><span class="set-row-desc" id="translateThinkingDesc">默认增量流式直译思考过程为中文，折叠行直接显示中文首行预览（OpenCode Go · DeepSeek V4.1 Flash）</span></span>
+                  <span class="toggle" aria-hidden="true"><i></i></span>
+                </button>
+                <button class="set-row switch-row" id="translateToolsToggle" type="button" role="switch" aria-checked="true">
+                  <span class="set-row-main"><span class="set-row-label">自动翻译工具简述</span><span class="set-row-desc">将工具行英文描述翻为中文（保留文件名与命令原文）</span></span>
+                  <span class="toggle" aria-hidden="true"><i></i></span>
+                </button>
                 <button class="set-row switch-row" id="collapseToolsToggle" type="button" role="switch" aria-checked="true">
                   <span class="set-row-main"><span class="set-row-label">连续工具自动折叠</span><span class="set-row-desc">已完成 ≥3 步工具时收进单行胶囊降噪</span></span>
                   <span class="toggle" aria-hidden="true"><i></i></span>
@@ -691,18 +747,15 @@
               </div>
             </section>
             <section class="set-group">
-              <div class="set-group-title">渲染与动效</div>
+              <div class="set-group-title">动效与反馈</div>
               <div class="set-card">
-                <button class="set-row switch-row" id="liquidGlassToggle" type="button" role="switch" aria-checked="false">
-                  <span class="set-row-main"><span class="set-row-label">浮层微磨砂</span><span class="set-row-desc">仅为顶栏与悬浮弹层启用轻量磨砂（关闭为全实色 60fps 模式）</span></span>
-                  <span class="toggle" aria-hidden="true"><i></i></span>
-                </button>
                 <button class="set-row switch-row" id="motionEffectsToggle" type="button" role="switch" aria-checked="true">
                   <span class="set-row-main"><span class="set-row-label">界面过渡动效</span><span class="set-row-desc">面板平滑切换与轻阻尼按压反馈</span></span>
                   <span class="toggle" aria-hidden="true"><i></i></span>
                 </button>
               </div>
             </section>
+            <div id="desktopAppearanceExtras"></div>
           </section>
 
           <section id="setPaneModel" class="set-section hidden">
@@ -747,9 +800,9 @@
                   <span class="set-row-main"><span class="set-row-label">启动时恢复上次会话</span><span class="set-row-desc">自动加载上一次使用的会话</span></span>
                   <span class="toggle" aria-hidden="true"><i></i></span>
                 </button>
-                <button class="set-row switch-row" id="autoApproveToggle" type="button" role="switch" aria-checked="true">
-                  <span class="set-row-main"><span class="set-row-label">自动放行工具权限</span><span class="set-row-desc">关闭后将在对话内弹出可视化授权卡片</span></span>
-                  <span class="toggle" aria-hidden="true"><i></i></span>
+                <button class="set-row sd-action-row" id="openPermissionSettings" type="button">
+                  <span class="set-row-main"><span class="set-row-label">权限与安全</span><span class="set-row-desc">权限预设与 Allow / Ask / Deny 规则已统一到「通用与权限」</span></span>
+                  <span class="sd-chev" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 20 20"><use href="#i-chev-right"/></svg></span>
                 </button>
                 <button class="set-row switch-row" id="hapticsToggle" type="button" role="switch" aria-checked="false">
                   <span class="set-row-main"><span class="set-row-label">触感反馈</span><span class="set-row-desc">发送与完成时轻震一下</span></span>
@@ -768,6 +821,29 @@
                     <button type="button" data-v="auto">智能(宽屏)</button>
                     <button type="button" data-v="button">仅按钮</button>
                     <button type="button" data-v="always">始终发送</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="set-group">
+              <div class="set-group-title">上下文与自动压缩</div>
+              <div class="set-card">
+                <button class="set-row switch-row" id="autoCompactToggle" type="button" role="switch" aria-checked="true">
+                  <span class="set-row-main"><span class="set-row-label">自动压缩上下文</span><span class="set-row-desc">上下文长度达到设定比例后，空闲时趁热缓存自动执行 /compact</span></span>
+                  <span class="toggle" aria-hidden="true"><i></i></span>
+                </button>
+                <div class="set-row col" id="autoCompactPctRow">
+                  <span class="set-row-main"><span class="set-row-label">自动压缩触发阈值</span><span class="set-row-desc" id="autoCompactPctVal">45% · 约 472k</span></span>
+                  <div class="seg-pill wrap" id="autoCompactPctSeg">
+                    <button type="button" data-v="30">30%</button>
+                    <button type="button" data-v="45">45%</button>
+                    <button type="button" data-v="60">60%</button>
+                    <button type="button" data-v="75">75%</button>
+                    <button type="button" data-v="85">85%</button>
+                  </div>
+                  <div class="ws-add-row">
+                    <input id="customAutoCompactPctInput" class="ws-add-input" type="number" min="15" max="95" step="1" placeholder="自定义 15–95" inputmode="numeric" autocomplete="off" aria-label="自定义自动压缩百分比">
+                    <button id="btnSetCustomCompactPct" class="ws-add-btn" type="button">应用</button>
                   </div>
                 </div>
               </div>
@@ -850,6 +926,7 @@
           </section>
 
           <section id="setPaneSystem" class="set-section hidden">
+            <div id="desktopSystemExtras"></div>
             <div id="settingsSystemBox"></div>
             <section class="set-group">
               <div class="set-group-title">关于</div>
@@ -858,6 +935,12 @@
               </div>
             </section>
           </section>
+
+          <section id="setPaneAccount" class="set-section hidden"></section>
+          <section id="setPaneGeneral" class="set-section hidden"></section>
+          <section id="setPaneCustomizations" class="set-section hidden"></section>
+          <section id="setPaneBrowser" class="set-section hidden"></section>
+          <section id="setPaneAbout" class="set-section hidden"></section>
         </div>
       </div>
     </div>
@@ -866,7 +949,7 @@
 
 <!-- 斜杠命令 -->
 <div id="slash" class="sheet hidden" role="dialog" aria-modal="true" aria-label="斜杠命令">
-  <div class="sheet-panel">
+  <div class="sheet-panel lg-glass" data-lg="sheet">
     <div class="sheet-grab" aria-hidden="true"></div>
     <div class="sheet-head">
       <div class="sheet-head-copy"><div class="sheet-title">命令与技能</div><div class="sheet-sub" id="slashSub">点击插入输入框</div></div>
@@ -892,7 +975,6 @@
     <div class="drawer-shell">
       <div class="drawer-head">
         <div class="drawer-brand">
-          <svg width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><use href="#i-agy"/></svg>
           <span class="drawer-brand-name">Antigravity</span>
           <span id="sessCount" class="drawer-count tnum"></span>
         </div>
@@ -915,10 +997,12 @@
             <svg width="18" height="18" viewBox="0 0 20 20"><use href="#i-gauge"/></svg>
           </span>
           <span class="drawer-quota-copy">
-            <span class="drawer-quota-title">使用额度</span>
+            <span class="drawer-quota-row">
+              <span class="drawer-quota-title">使用额度</span>
+              <span id="drawerQuotaBadge" class="drawer-quota-badge hidden tnum"></span>
+            </span>
             <span class="drawer-quota-sub">5h / 周限额与模型余量</span>
           </span>
-          <span id="drawerQuotaBadge" class="drawer-quota-badge hidden tnum"></span>
           <svg class="drawer-quota-chev" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><use href="#i-chev-right"/></svg>
         </button>
 
@@ -961,7 +1045,7 @@
 
 <!-- 外部应用打开 / 路径操作面板 -->
 <div id="extOpenSheet" class="sheet hidden" role="dialog" aria-modal="true" aria-label="外部应用打开与路径">
-  <div class="sheet-panel ext-open-panel" tabindex="-1">
+  <div class="sheet-panel ext-open-panel lg-glass" data-lg="sheet" tabindex="-1">
     <div class="sheet-grab" aria-hidden="true"></div>
     <div class="sheet-head">
       <div class="sheet-head-copy">
@@ -1024,13 +1108,18 @@
   </div>
 </div>
 
-<div id="telemetryPopover" class="tel-popover hidden" role="dialog" aria-label="遥测详情">
+<div id="thoughtMenu" class="thought-menu lg-glass hidden" data-lg="popover" role="listbox" aria-label="思考强度">
+  <div class="thought-menu-head">思考强度</div>
+  <div id="thoughtMenuList" class="thought-menu-list"></div>
+</div>
+
+<div id="telemetryPopover" class="tel-popover lg-glass hidden" data-lg="popover" role="dialog" aria-label="遥测详情">
   <div class="tel-pop-head"><span id="telemetryPopIcon" aria-hidden="true"></span><span id="telemetryPopTitle"></span><span id="telemetryPopValue" class="tnum"></span></div>
   <div class="tel-pop-rule"></div>
   <div id="telemetryPopBody" class="tel-pop-body"></div>
 </div>
 
-<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<div id="toast" class="toast lg-glass hidden" data-lg="pill" role="status" aria-live="polite"></div>
 
 <script type="module" src="/js/main.js"></script>
 </body>

@@ -39,6 +39,13 @@ export function fmtResetLocal(iso) {
   return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
 
+function guessWindow(bucket) {
+  const ts = Date.parse(bucket?.resetTime || "");
+  // 5 小时窗口不可能隔天才重置；拿不准时沿用旧的 5h 归类。
+  if (!Number.isFinite(ts)) return "5h";
+  return ts - Date.now() > 6 * 3600 * 1000 ? "weekly" : "5h";
+}
+
 export function normalizePools(q) {
   if (!q || !q.ok) return { gemini: null, argon: null, thirdParty: null };
 
@@ -61,11 +68,18 @@ export function normalizePools(q) {
   const gCand = models.filter((m) => m.family === "gemini" && typeof m.remainingFraction === "number");
   const gPri = gCand.find((m) => !m.isInternal) || gCand[0] || null;
 
-  const g5 = q.pools?.gemini?.fiveHour || pickWin(gGrp, "5h") || (q.pools?.gemini?.remainingFraction != null ? {
-    remainingFraction: q.pools.gemini.remainingFraction,
-    resetTime: q.pools.gemini.resetTime || null,
-  } : gPri ? { remainingFraction: gPri.remainingFraction, resetTime: gPri.resetTime || null } : null);
-  const gw = q.pools?.gemini?.weekly || pickWin(gGrp, "weekly") || null;
+  let g5 = q.pools?.gemini?.fiveHour || pickWin(gGrp, "5h") || null;
+  let gw = q.pools?.gemini?.weekly || pickWin(gGrp, "weekly") || null;
+  if (!g5 && !gw) {
+    // 后端拿不到 summary（例如账号待验证）时，用模型 quotaInfo 兜底并按重置距离归窗。
+    const fallback = q.pools?.gemini?.remainingFraction != null
+      ? { remainingFraction: q.pools.gemini.remainingFraction, resetTime: q.pools.gemini.resetTime || null }
+      : gPri ? { remainingFraction: gPri.remainingFraction, resetTime: gPri.resetTime || null } : null;
+    if (fallback) {
+      if (guessWindow(fallback) === "weekly") gw = fallback;
+      else g5 = fallback;
+    }
+  }
 
   // 仅当服务端 summary.groups 仍返回独立 Argon 池（或完全无 summary.groups 时沿用桥接返回值）才渲染 Argon 独立池
   const aw = aGrp
@@ -82,8 +96,8 @@ export function normalizePools(q) {
       description: gGrp?.description || q.pools?.gemini?.description || "覆盖 Gemini 4 Neon / Argon / Carbon / Hydrogen / 3.8 Flash",
       remainingFraction: (g5 || gw).remainingFraction,
       resetTime: (g5 || gw).resetTime || null,
-      fiveHour: g5 ? { remainingFraction: g5.remainingFraction, resetTime: g5.resetTime || null } : null,
-      weekly: gw ? { remainingFraction: gw.remainingFraction, resetTime: gw.resetTime || null } : null,
+      fiveHour: g5 ? { remainingFraction: g5.remainingFraction, resetTime: g5.resetTime || null, estimated: Boolean(g5.estimated) } : null,
+      weekly: gw ? { remainingFraction: gw.remainingFraction, resetTime: gw.resetTime || null, estimated: Boolean(gw.estimated) } : null,
     } : null,
     argon: aw ? {
       id: "gemini-argon",
@@ -95,8 +109,8 @@ export function normalizePools(q) {
       id: "third-party-3p",
       name: q.pools?.thirdParty?.name || tGrp?.displayName || "Claude & GPT 3P 模型池",
       description: tGrp?.description || q.pools?.thirdParty?.description || "",
-      fiveHour: t5 ? { remainingFraction: t5.remainingFraction, resetTime: t5.resetTime || null } : null,
-      weekly: tw ? { remainingFraction: tw.remainingFraction, resetTime: tw.resetTime || null } : null,
+      fiveHour: t5 ? { remainingFraction: t5.remainingFraction, resetTime: t5.resetTime || null, estimated: Boolean(t5.estimated) } : null,
+      weekly: tw ? { remainingFraction: tw.remainingFraction, resetTime: tw.resetTime || null, estimated: Boolean(tw.estimated) } : null,
     } : null,
   };
 }
@@ -212,7 +226,25 @@ export function renderConsoleQuota(hooks = {}) {
     box.appendChild(el("div", "c-card", "正在从 Google Cloud Code 拉取最新账号与配额…"));
     return;
   }
-  if (q.warning || (!q.ok && q.error)) {
+  const validation = q.validation || null;
+  const quotaIssue = q.issues?.summary || q.issues?.quota || null;
+  if (validation?.required) {
+    const warn = el("div", "c-warn-box");
+    warn.appendChild(el("div", null, "Google 配额接口要求先完成账号验证（VALIDATION_REQUIRED）。对话不受影响；官方 5 小时 / 每周分项暂时读不到，当前显示的是模型额度推算值。重启桥接不会解决这个问题。"));
+    if (validation.url) {
+      const verifyBtn = el("button", "c-inline-action", "去验证 Google 账号");
+      verifyBtn.type = "button";
+      verifyBtn.addEventListener("click", () => window.open(validation.url, "_blank", "noopener"));
+      warn.appendChild(verifyBtn);
+      warn.appendChild(el("div", "c-sub", "验证页若出现「使用您的手机自拍」，优先选它：不需要扫码、短信或插件。"));
+    } else if (quotaIssue?.message) {
+      warn.appendChild(el("div", "c-sub", quotaIssue.message));
+    }
+    box.appendChild(warn);
+  } else if (q.degraded) {
+    const status = quotaIssue?.endpointStatus ? "（HTTP " + quotaIssue.endpointStatus + "）" : "";
+    box.appendChild(el("div", "c-warn-box", `Google 配额分项接口暂时不可用${status}；当前展示模型级额度，重启桥接不会修复上游问题。`));
+  } else if (q.warning || (!q.ok && q.error)) {
     box.appendChild(el("div", "c-warn-box", q.warning || q.error));
   }
 
@@ -284,16 +316,31 @@ export function renderConsoleQuota(hooks = {}) {
     if (pools.gemini.weekly) {
       list.appendChild(buildPoolBucketRow("每周总限额", "Weekly", pools.gemini.weekly.remainingFraction, pools.gemini.weekly.resetTime, true));
     } else {
-      const warnNote = el("div", "c-warn-box", "当前运行中的后端桥接尚未重启，暂未加载 Gemini 周额度字段。");
+      const warnNote = el("div", "c-warn-box", validation?.required
+        ? "Google 尚未返回 Gemini 周额度分项，需先完成账号验证。"
+        : "Google 暂未返回 Gemini 周额度字段。");
       warnNote.style.marginTop = "4px";
       warnNote.style.marginBottom = "0";
       list.appendChild(warnNote);
-      if (typeof hooks.onOpenSystem === "function") {
-        const goBtn = el("button", "c-inline-action", "前往 设置 → 生态系统 重启服务以启用");
-        goBtn.type = "button";
-        goBtn.addEventListener("click", hooks.onOpenSystem);
-        list.appendChild(goBtn);
+      if (validation?.url) {
+        const verifyBtn = el("button", "c-inline-action", "去验证 Google 账号");
+        verifyBtn.type = "button";
+        verifyBtn.addEventListener("click", () => window.open(validation.url, "_blank", "noopener"));
+        list.appendChild(verifyBtn);
       }
+    }
+    if (!pools.gemini.fiveHour) {
+      const fiveNote = el("div", "c-sub", validation?.required
+        ? (pools.gemini.weekly?.estimated
+          ? "5 小时额度暂不可读；上方周额度由模型 quotaInfo 推算，完成 Google 账号验证后恢复官方分项。"
+          : "5 小时额度暂不可读：完成 Google 账号验证后自动恢复。")
+        : "5 小时额度暂不可读。");
+      fiveNote.style.marginTop = "6px";
+      list.appendChild(fiveNote);
+    } else if (pools.gemini.weekly?.estimated) {
+      const estNote = el("div", "c-sub", "周额度由模型 quotaInfo 推算，完成账号验证后可读取官方分项。");
+      estNote.style.marginTop = "6px";
+      list.appendChild(estNote);
     }
     gCard.appendChild(list);
     poolSec.appendChild(gCard);
@@ -325,6 +372,11 @@ export function renderConsoleQuota(hooks = {}) {
     }
     if (pools.thirdParty.weekly) {
       list.appendChild(buildPoolBucketRow("每周总限额", "Weekly", pools.thirdParty.weekly.remainingFraction, pools.thirdParty.weekly.resetTime, true));
+    }
+    if (pools.thirdParty.fiveHour?.estimated || pools.thirdParty.weekly?.estimated) {
+      const estNote = el("div", "c-sub", "该池数据由模型 quotaInfo 推算，完成账号验证后可读取官方分项。");
+      estNote.style.marginTop = "6px";
+      list.appendChild(estNote);
     }
     tCard.appendChild(list);
     poolSec.appendChild(tCard);

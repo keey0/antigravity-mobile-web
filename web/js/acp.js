@@ -5,13 +5,19 @@ import {
   appendAssistantTextPart, appendAssistantToolPart, syncTimelineParts,
   syncAssistantVisibility, extractToolOutput, extractToolInput, extractToolSummary, extractToolDiff,
   markStreamDirty, flushStream, finalizeAssistantMessage, renderAll, syncTyping,
-  forceFollow, maybeFollow, showPermissionCard, renderTray, updateCompactMsg, isCompactText, removeMsgDOM
+  forceFollow, maybeFollow, showPermissionCard, clearPermissionCards, renderTray, updateCompactMsg, isCompactText, removeMsgDOM
 } from "./chat.js";
 import { refreshHeader, renderModelSheet, renderAttachMenu, renderQuotaView, renderSettingsSystem, renderSessionFilters, renderSessionsDrawer, syncSettingsUI, renderUsageStrip } from "./modals.js";
 import { refreshSidebarIfOpen, updateSidebarBadge } from "./sidebar.js";
+import {
+  beginWakeSyncWait, clearThinkControllers, finishWakeSync, handleTranslationPush,
+  hasCrossedBackground, isPageVisible, pauseTranslationsForBackground,
+  resetTranslateBackendFlag, resumeTranslationsFromForeground
+} from "./translate.js";
 
 let ws = null;
-let rpcSeq = 0;
+let wsConnectStartedAt = 0;
+let rpcSeq = (Date.now() % 100000) * 1000 + Math.floor(Math.random() * 1000);
 const pendingRpc = new Map();
 let reconnectAttempt = 0;
 let reconnectTimer = null;
@@ -20,6 +26,7 @@ let pongWatchTimer = null;
 let wakeDebounceTimer = null;
 let lastWsMsgAt = Date.now();
 let turnSyncInFlight = null;
+let turnSyncRetryTimer = null;
 let turnReplayLoop = false;
 let telemetryThrottleTimer = 0;
 let replayAssistant = null;
@@ -28,6 +35,7 @@ let suggestTimer = null;
 let turnStartedAt = 0;
 let screenWakeLockSentinel = null;
 let promptSeq = 0;
+let creatingSession = false;
 const inFlightPrompts = new Map(); // sessionId -> Set<number>
 
 function getInFlightCount(sid) {
@@ -48,6 +56,83 @@ function delInFlightPrompt(sid, token) {
   if (set.size === 0) inFlightPrompts.delete(sid);
 }
 
+function clearInFlightPrompts(sid) {
+  if (sid) inFlightPrompts.delete(sid);
+}
+
+function hasStreamingAssistant() {
+  return Boolean(getActiveAssistant()) || state.messages.some((m) => m && m.role === "assistant" && m.streaming);
+}
+
+function hasRunningCompact() {
+  return state.messages.some((m) => m && m.kind === "compact" && m.compactStatus === "running");
+}
+
+function markUntranslatedThinksHidden(msg) {
+  if (!msg || !Array.isArray(msg.parts)) return;
+  for (const p of msg.parts) {
+    if (p && p.type === "think" && !p.zhText) {
+      p._zhFinishedWhileHidden = true;
+    }
+  }
+}
+
+function finalizeAllStreamingAssistantMessages(errorMsg = "") {
+  let preview = "";
+  const hiddenNow = !isPageVisible();
+  const active = getActiveAssistant();
+  if (active) {
+    if (hiddenNow) markUntranslatedThinksHidden(active);
+    if (errorMsg && !active.text) active.text = "执行出错：" + errorMsg;
+    preview = String(active.text || "").trim().slice(0, 100);
+    finalizeAssistantMessage(active);
+    setActiveAssistant(null);
+  }
+  for (const m of state.messages) {
+    if (m && m.role === "assistant" && m.streaming) {
+      if (hiddenNow) markUntranslatedThinksHidden(m);
+      if (errorMsg && !m.text) m.text = "执行出错：" + errorMsg;
+      if (!preview) preview = String(m.text || "").trim().slice(0, 100);
+      finalizeAssistantMessage(m);
+    }
+  }
+  return preview;
+}
+
+function resolveRunningCompacts(errorMsg = null, showToast = true) {
+  let changed = false;
+  let toasted = false;
+  for (const m of state.messages) {
+    if (m && m.kind === "compact" && m.compactStatus === "running") {
+      if (errorMsg) {
+        m.compactStatus = "error";
+        m.compactError = errorMsg;
+      } else {
+        m.compactStatus = "done";
+        if (showToast && !toasted) {
+          toast("上下文已压缩");
+          toasted = true;
+        }
+      }
+      updateCompactMsg(m);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function drainPendingSeqMap() {
+  if (!state.pendingSeqMap || state.pendingSeqMap.size === 0) return;
+  const entries = Array.from(state.pendingSeqMap.entries()).sort((a, b) => a[0] - b[0]);
+  state.pendingSeqMap.clear();
+  for (const [seq, upd] of entries) {
+    if (state.appliedSeqs.has(seq) || seq <= state.turnSeq) continue;
+    state.appliedSeqs.add(seq);
+    state.turnSeq = seq;
+    applySessionUpdateBody(upd);
+  }
+}
+
 function getSessionQueue(sid = state.sessionId) {
   return sid ? (state.queuedPrompts.get(sid) || null) : null;
 }
@@ -59,8 +144,69 @@ function setSessionQueue(sid, q) {
   if (sid === state.sessionId) state.queuedPrompt = q || null;
 }
 
+function getSessionCompactQueue(sid = state.sessionId) {
+  return sid ? (state.queuedCompacts.get(sid) || null) : null;
+}
+
+function setSessionCompactQueue(sid, q) {
+  if (!sid) return;
+  if (q) state.queuedCompacts.set(sid, q);
+  else state.queuedCompacts.delete(sid);
+  if (sid === state.sessionId) state.queuedCompact = q || null;
+}
+
+function isWorkingNow(sid = state.sessionId) {
+  if (!sid) return false;
+  if (sid === state.sessionId && (state.busy || state.bgRunning)) return true;
+  return getInFlightCount(sid) > 0;
+}
+
+function syncCompactQueueToServer(sid, promptText) {
+  if (!state.health?.autoCompact?.capabilities?.queuedCompact) return false;
+  if (!ws || ws.readyState !== 1 || !sid) return false;
+  try {
+    ws.send(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "agy/queue_compact",
+      params: { sessionId: sid, promptText },
+    }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cancelCompactQueueOnServer(sid) {
+  if (!ws || ws.readyState !== 1 || !sid) return;
+  try {
+    ws.send(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "agy/cancel_queued_compact",
+      params: { sessionId: sid },
+    }));
+  } catch {}
+}
+
+export function queueCompactPrompt(rawText = "/compact") {
+  const sid = state.sessionId;
+  if (!sid) return false;
+  if (getSessionCompactQueue(sid)) {
+    toast("上下文压缩已在排队中，当前回答完成后自动执行");
+    return true;
+  }
+  const fullText = String(rawText || "/compact").trim() || "/compact";
+  setSessionCompactQueue(sid, { rawText: fullText, fullText, promptBlocks: [{ type: "text", text: fullText }], thumbs: [], isCompact: true, refillMsgId: "" });
+  renderQueueBar();
+  updateComposerState();
+  syncCompactQueueToServer(sid, fullText);
+  haptic(8);
+  toast("已排队，当前回答完成后自动压缩上下文");
+  return true;
+}
+
 function syncCurrentQueueState() {
   state.queuedPrompt = getSessionQueue(state.sessionId);
+  state.queuedCompact = getSessionCompactQueue(state.sessionId);
   renderQueueBar();
   updateComposerState();
 }
@@ -102,7 +248,7 @@ export function reportClientVisibility(visible) {
       ws.send(JSON.stringify({
         jsonrpc: "2.0",
         method: "agy/client_state",
-        params: { visible: isVis, sessionId: state.sessionId || "" },
+        params: { visible: isVis, sessionId: state.sessionId || "", maxTokens: activeMaxTokens() },
       }));
     } catch {}
   }
@@ -178,6 +324,69 @@ export function syncNotifyConfigToServer() {
   }).catch(() => null);
 }
 
+export function fetchCompactConfig() {
+  return fetch("/api/compact/config", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (!data?.ok || !data.config) return null;
+      const cfg = data.config;
+      settings.autoCompact = cfg.enabled !== false;
+      settings.autoCompactPct = Math.min(95, Math.max(15, Math.round(Number(cfg.thresholdPct) || 45)));
+      saveSettings();
+      syncSettingsUI();
+      return data;
+    })
+    .catch(() => null);
+}
+
+export function syncCompactConfigToServer() {
+  return fetch("/api/compact/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      enabled: settings.autoCompact !== false,
+      thresholdPct: Math.min(95, Math.max(15, Math.round(Number(settings.autoCompactPct) || 45))),
+    }),
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+}
+
+export function fetchTranslateConfig() {
+  return fetch("/api/translate/config", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (!data?.ok || !data.config) return null;
+      resetTranslateBackendFlag();
+      state.translateStatus = data.status || null;
+      if (typeof data.config.enabled === "boolean") settings.translateThinking = data.config.enabled;
+      if (typeof data.config.translateTools === "boolean") settings.translateTools = data.config.translateTools;
+      saveSettings();
+      syncSettingsUI();
+      return data;
+    })
+    .catch(() => null);
+}
+
+export function syncTranslateConfigToServer() {
+  return fetch("/api/translate/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      enabled: settings.translateThinking !== false,
+      translateTools: settings.translateTools !== false,
+    }),
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data?.ok && data.status) {
+        resetTranslateBackendFlag();
+        state.translateStatus = data.status;
+        syncSettingsUI();
+      }
+      return data;
+    })
+    .catch(() => null);
+}
+
 export async function sendTestNotification() {
   let androidOk = false;
   let webOk = false;
@@ -216,7 +425,7 @@ export async function sendTestNotification() {
   else toast(errMsg || "未开启可用通知通道", "warn");
 }
 
-export function rpc(method, params, timeoutMs) {
+export function rpc(method, params, timeoutMs, meta = null) {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== 1) return reject(new Error("WebSocket 未连接"));
     const id = ++rpcSeq;
@@ -227,7 +436,7 @@ export function rpc(method, params, timeoutMs) {
         reject(new Error(method + " 超时"));
       }, timeoutMs);
     }
-    pendingRpc.set(id, { method, resolve, reject, timer });
+    pendingRpc.set(id, { method, resolve, reject, timer, meta });
     ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: params || {} }));
   });
 }
@@ -258,10 +467,17 @@ export function fetchWorkspaceEnv(forceRefresh = false) {
   const healthP = fetch("/health", { cache: "no-store" }).then((r) => r.json()).catch(() => null);
   return Promise.all([envP, healthP]).then(([envData, healthData]) => {
     if (envData) state.env = envData;
-    if (healthData) state.health = healthData;
+    if (healthData) {
+      state.health = healthData;
+      if (healthData.translate) {
+        resetTranslateBackendFlag();
+        state.translateStatus = healthData.translate;
+      }
+    }
     if (!$("appearance")?.classList.contains("hidden") && state.settingsTab === "system") {
       renderSettingsSystem();
     }
+    syncSettingsUI();
     refreshSidebarIfOpen();
     return state.env;
   });
@@ -283,16 +499,19 @@ function handleIncoming(msg) {
     return;
   }
 
+  // session/new 返回前 state.sessionId 为空：期间到达的旧会话事件一律丢弃，避免灌进新会话
+  if (creatingSession && msg.params?.sessionId && msg.params.sessionId !== state.sessionId) return;
+
   if (msg.id != null && msg.method === "session/request_permission") {
+    // 权限是否放行由桥接层的 Deny/Ask/Allow 规则与预设统一裁决；
+    // 能送到前端的请求就是「确实需要你确认」的，前端不再二次自动放行。
     const opts = msg.params?.options || [];
-    const allow = opts.find((o) => o.kind === "allow_always") ||
-      opts.find((o) => String(o.kind || "").includes("allow")) || opts[0];
-    if (settings.autoApprove !== false && allow) {
-      sendRpcReply(msg.id, { outcome: { outcome: "selected", optionId: allow.optionId } });
-    } else if (opts.length) {
+    if (opts.length) {
       showPermissionCard(msg.params, (optionId) => {
         sendRpcReply(msg.id, { outcome: { outcome: "selected", optionId } });
       });
+    } else {
+      sendRpcReply(msg.id, { outcome: { outcome: "cancelled" } });
     }
     return;
   }
@@ -301,6 +520,11 @@ function handleIncoming(msg) {
     const up = msg.params || {};
     if (up.sessionId && state.sessionId && up.sessionId !== state.sessionId) return;
     applyUsageStats(up);
+    return;
+  }
+
+  if (msg.method === "agy/translation") {
+    handleTranslationPush(msg.params);
     return;
   }
 
@@ -316,21 +540,63 @@ function handleIncoming(msg) {
     return;
   }
 
-  if (msg.method === "agy/turn_done") {
-    const tp = msg.params || {};
-    if (tp.sessionId && state.sessionId && tp.sessionId !== state.sessionId) {
-      updateCachedSessionOnDone(tp.sessionId, { error: tp.error, usage: tp.usage, usageStats: tp.usageStats });
-      if (!tp.bgWaiting && !tp.error && getSessionQueue(tp.sessionId) && getInFlightCount(tp.sessionId) === 0) {
-        const bgSid = tp.sessionId;
+  if (msg.method === "agy/autocompact") {
+    const ap = msg.params || {};
+    if (ap.sessionId && state.sessionId && ap.sessionId !== state.sessionId) {
+      if (ap.status === "started" && state.queuedCompacts.delete(ap.sessionId)) renderQueueBar();
+      if (ap.status === "done" && getSessionQueue(ap.sessionId) && getInFlightCount(ap.sessionId) === 0) {
+        const bgSid = ap.sessionId;
         setTimeout(() => flushQueuedPrompt(bgSid), 120);
       }
       return;
     }
-    const active = getActiveAssistant();
-    const pendingCompact = [...state.messages].reverse().find((m) => m.kind === "compact" && m.compactStatus === "running");
+    if (ap.status === "started") {
+      if (state.queuedCompacts.delete(ap.sessionId || state.sessionId)) {
+        state.queuedCompact = null;
+        renderQueueBar();
+        updateComposerState();
+      }
+      if (!hasRunningCompact()) {
+        const cMsg = { id: nextId("u"), role: "user", kind: "compact", compactStatus: "running", text: "/compact", thumbs: [] };
+        state.messages.push(cMsg);
+        registerMsg(cMsg);
+        ensureNodeDirect(cMsg, true);
+      }
+      state.busy = true;
+      syncTyping();
+      syncScreenWakeLock();
+      saveCurrentSessionCache();
+    } else if (ap.status === "done" || ap.status === "error") {
+      resolveRunningCompacts(ap.status === "error" ? (ap.error || "自动压缩失败") : null, ap.status === "done");
+      if (getInFlightCount(state.sessionId) === 0) state.busy = false;
+      syncTyping();
+      syncScreenWakeLock();
+      saveCurrentSessionCache();
+      if (state.sessionId) fetchSessionUsage(state.sessionId);
+      if (ap.status === "done" && !state.busy && !state.bgRunning) {
+        setTimeout(() => flushQueuedPrompt(ap.sessionId || state.sessionId), 120);
+      }
+    }
+    return;
+  }
+
+  if (msg.method === "agy/turn_done") {
+    const tp = msg.params || {};
+    if (tp.sessionId && state.sessionId && tp.sessionId !== state.sessionId) {
+      updateCachedSessionOnDone(tp.sessionId, { error: tp.error, usage: tp.usage, usageStats: tp.usageStats });
+      const hasQueued = getSessionQueue(tp.sessionId) || getSessionCompactQueue(tp.sessionId);
+      if (!tp.bgWaiting && !tp.error && !tp.queuedCompactStarted && hasQueued && getInFlightCount(tp.sessionId) === 0) {
+        const bgSid = tp.sessionId;
+        setTimeout(() => flushQueuedPrompt(bgSid, { backendStartedCompact: Boolean(tp.queuedCompactStarted) }), 120);
+      }
+      return;
+    }
+    const streamingNow = hasStreamingAssistant();
+    const pendingCompactNow = hasRunningCompact();
     const isReactive = Boolean(tp.reactive);
     const hasBgWait = Boolean(tp.bgWaiting);
-    const stillInFlight = getInFlightCount(state.sessionId) > 1;
+    const sameTurn = Boolean(tp.turnId && state.turnId && tp.turnId === state.turnId);
+    const stillInFlight = !sameTurn && getInFlightCount(state.sessionId) > 1;
 
     if (isReactive || !hasBgWait) {
       state.bgWaiting = hasBgWait;
@@ -344,38 +610,28 @@ function handleIncoming(msg) {
       state.bgTaskCount = Number(tp.bgTaskCount || state.bgTaskCount || 1);
     }
 
-    if (state.busy || active || pendingCompact || isReactive) {
+    if (state.busy || streamingNow || pendingCompactNow || isReactive) {
       const durSec = turnStartedAt ? Math.round((Date.now() - turnStartedAt) / 1000) : 0;
       if (!stillInFlight) {
         state.busy = false;
         state.disconnectedWhileBusy = false;
       }
-      let replyPreview = "";
-      if (active) {
-        if (tp.error && !active.text) active.text = "执行出错：" + tp.error;
-        replyPreview = String(active.text || "").trim().slice(0, 100);
-        finalizeAssistantMessage(active);
-        setActiveAssistant(null);
-      }
-      if (pendingCompact) {
-        if (tp.error) {
-          pendingCompact.compactStatus = "error";
-          pendingCompact.compactError = tp.error;
-        } else {
-          pendingCompact.compactStatus = "done";
-          toast("上下文已压缩");
-        }
-        updateCompactMsg(pendingCompact);
-        saveCurrentSessionCache();
-      }
+      drainPendingSeqMap();
+      flushStream();
+      const replyPreview = finalizeAllStreamingAssistantMessages(tp.error || "");
+      resolveRunningCompacts(tp.error || null, true);
       if (tp.usageStats) {
         applyUsageStats(tp.usageStats);
       } else if (tp.usage?.totalTokens && !state.usage) {
         state.usage = { used: tp.usage.totalTokens, size: activeMaxTokens() };
       }
+      saveCurrentSessionCache();
       if (state.sessionId) fetchSessionUsage(state.sessionId);
       syncTyping();
       syncScreenWakeLock();
+      if (tp.error && getSessionCompactQueue(state.sessionId)) {
+        toast("本轮出错，排队压缩未自动执行；可再次点击压缩", "warn");
+      }
       refreshHeader();
       haptic(15);
       if (tp.error || isReactive || (!hasBgWait && durSec >= Number(settings.notifyMinSec ?? 10))) {
@@ -391,8 +647,16 @@ function handleIncoming(msg) {
       }
       setTimeout(() => fetchQuota(true), 1000);
       fetchWorkspaceEnv(true);
-      if (!state.busy && !state.bgRunning) setTimeout(() => flushQueuedPrompt(state.sessionId), 120);
+      if (!state.busy && !state.bgRunning && !tp.error && !tp.bgWaiting && !tp.queuedCompactStarted) {
+        setTimeout(() => flushQueuedPrompt(state.sessionId, { backendStartedCompact: Boolean(tp.queuedCompactStarted) }), 120);
+      }
+      maybeTriggerFrontendAutoCompact();
+    } else {
+      updateComposerState();
     }
+    if (!isReactive && !stillInFlight) clearPermissionCards();
+    // 即使上面的收尾块因 busy 状态丢失被跳过，回合结束后也必须补全历史
+    if (!tp.bgWaiting) scheduleDeferredHistoryLoad();
     return;
   }
 
@@ -467,6 +731,7 @@ function applySessionUpdateBody(u) {
   const kind = u.sessionUpdate;
   if (kind === "config_option_update") {
     if (u.configOptions) state.configOptions = u.configOptions;
+    persistAgentConfig();
     refreshHeader();
     if (!$("sheet").classList.contains("hidden")) renderModelSheet();
     if (!$("attachSheet").classList.contains("hidden")) renderAttachMenu();
@@ -474,6 +739,7 @@ function applySessionUpdateBody(u) {
   }
   if (kind === "current_mode_update") {
     if (state.modes) state.modes.currentModeId = u.currentModeId;
+    persistAgentConfig();
     refreshHeader();
     if (!$("attachSheet").classList.contains("hidden")) renderAttachMenu();
     return;
@@ -511,6 +777,12 @@ function applySessionUpdateBody(u) {
     }
     if (kind === "agent_thought_chunk") {
       appendAssistantTextPart(active, "think", txt);
+      if ((turnReplayLoop && hasCrossedBackground()) || !isPageVisible()) {
+        const lastPart = active.parts?.[active.parts.length - 1];
+        if (lastPart && lastPart.type === "think") {
+          lastPart._zhMissedInBg = true;
+        }
+      }
       markStreamDirty(active.id, "think");
     } else {
       appendAssistantTextPart(active, "text", txt);
@@ -672,6 +944,7 @@ function applyUsageStats(u) {
   if (!$("consoleSheet")?.classList.contains("hidden")) {
     renderQuotaView();
   }
+  maybeTriggerFrontendAutoCompact();
 }
 
 export async function fetchSessionUsage(sessionId) {
@@ -699,6 +972,7 @@ function applySessionResult(res, sid, cwd, title) {
   if (res?.configOptions) state.configOptions = res.configOptions;
   if (res?.models) state.models = res.models;
   if (res?.modes) state.modes = res.modes;
+  persistAgentConfig();
   try {
     localStorage.setItem("agy_last_session_v1", JSON.stringify({ id: state.sessionId, cwd: state.sessionCwd, title: state.sessionTitle }));
   } catch {}
@@ -797,6 +1071,21 @@ export function refreshSessionsList() {
 }
 
 let loadToken = 0;
+let historyReloadTimer = null;
+let historyReloadAttempts = 0;
+
+// 回合结束后补全完整历史：不依赖 turn_done 收尾块是否被执行，失败会自动重试
+function scheduleDeferredHistoryLoad(delay = 1200) {
+  if (!state.historyDeferred || state.busy || state.bgWaiting || state.bgRunning || state.loadingSession) return;
+  if (historyReloadTimer) return;
+  const sid = state.sessionId;
+  historyReloadTimer = setTimeout(() => {
+    historyReloadTimer = null;
+    if (!sid || sid !== state.sessionId || !state.historyDeferred) return;
+    if (state.busy || state.bgWaiting || state.bgRunning || state.loadingSession) return;
+    loadSession(sid, state.sessionCwd, state.sessionTitle);
+  }, delay);
+}
 let replaySettling = false;
 let replaySettleTimer = null;
 let replaySettleMaxTimer = null;
@@ -830,31 +1119,125 @@ function waitReplaySettle(myToken) {
 }
 
 const sessionCache = new Map();
-const MAX_SESSION_CACHE = 15;
+const MAX_SESSION_CACHE = 4;
+const SESSION_CACHE_KEY = "agy_session_cache_v1";
+const AGENT_CONFIG_KEY = "agy_agent_config_v1";
+const CACHE_MAX_MESSAGES = 40;
+const CACHE_MAX_CHARS = 1200000;
 
-function cloneMessagesForCache(msgs) {
+function trimCacheStr(v, maxLen) {
+  if (typeof v !== "string" || v.length <= maxLen) return v;
+  return v.slice(0, maxLen) + "\n…（缓存已截断，完整内容可点开或重载会话查看）";
+}
+
+function cloneMessagesForCache(msgs, { forPersist = false } = {}) {
+  const maxFieldLen = forPersist ? 2500 : 6000;
   return (msgs || []).map((m) => {
-    const tools = (m.tools || []).map((t) => ({ ...t }));
+    const tools = (m.tools || []).map((t) => ({
+      ...t,
+      input: trimCacheStr(t.input, maxFieldLen),
+      output: trimCacheStr(t.output, maxFieldLen),
+      diff: trimCacheStr(t.diff, maxFieldLen),
+    }));
     const toolById = new Map(tools.map((t) => [t.id, t]));
     const parts = (m.parts || []).map((p) => (
       p.type === "tools"
         ? { type: "tools", groupOpen: Boolean(p.groupOpen), tools: (p.tools || []).map((t) => toolById.get(t.id) || { ...t }) }
         : { ...p }
     ));
+    const thumbs = m.thumbs
+      ? (forPersist ? m.thumbs.filter((u) => typeof u === "string" && u.length <= 24000) : m.thumbs.slice())
+      : [];
     return {
       ...m,
       streaming: false,
-      thumbs: m.thumbs ? m.thumbs.slice() : [],
+      thumbs,
       tools,
       parts,
     };
   });
 }
 
+function persistAgentConfig() {
+  try {
+    localStorage.setItem(AGENT_CONFIG_KEY, JSON.stringify({
+      v: 1,
+      savedAt: Date.now(),
+      models: state.models || null,
+      configOptions: state.configOptions || null,
+      modes: state.modes || null,
+    }));
+  } catch {}
+}
+
+function restoreAgentConfig() {
+  try {
+    const raw = localStorage.getItem(AGENT_CONFIG_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (!data || data.v !== 1) return;
+    if (!state.models && data.models) state.models = data.models;
+    if ((!Array.isArray(state.configOptions) || state.configOptions.length === 0) && Array.isArray(data.configOptions) && data.configOptions.length) state.configOptions = data.configOptions;
+    if (!state.modes && data.modes) state.modes = data.modes;
+  } catch {}
+}
+
+function persistSessionCache() {
+  try {
+    const all = Array.from(sessionCache.entries()).reverse();
+    for (const limit of [CACHE_MAX_MESSAGES, 20, 10]) {
+      const entries = {};
+      let count = 0;
+      for (const [sid, entry] of all) {
+        if (!sid || !entry || !Array.isArray(entry.messages)) continue;
+        entries[sid] = { ...entry, messages: cloneMessagesForCache(entry.messages, { forPersist: true }).slice(-limit) };
+        if (++count >= 2) break;
+      }
+      const payload = { v: 1, savedAt: Date.now(), entries };
+      const json = JSON.stringify(payload);
+      if (json.length <= CACHE_MAX_CHARS) {
+        localStorage.setItem(SESSION_CACHE_KEY, json);
+        return;
+      }
+    }
+    // 仍然超限：只保最新一个会话，避免整次写入被配额拒绝后缓存永久停在旧数据
+    const [sid, entry] = all[0] || [];
+    if (sid && entry && Array.isArray(entry.messages)) {
+      const json = JSON.stringify({
+        v: 1,
+        savedAt: Date.now(),
+        entries: { [sid]: { ...entry, messages: cloneMessagesForCache(entry.messages, { forPersist: true }).slice(-10) } },
+      });
+      if (json.length <= CACHE_MAX_CHARS) localStorage.setItem(SESSION_CACHE_KEY, json);
+    }
+  } catch {}
+}
+
+function restoreSessionCache() {
+  try {
+    const raw = localStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (!data || data.v !== 1 || !data.entries) return;
+    Object.entries(data.entries).forEach(([sid, entry]) => {
+      if (sid && entry && Array.isArray(entry.messages) && !sessionCache.has(sid)) {
+        sessionCache.set(sid, entry);
+      }
+    });
+  } catch {}
+}
+
 function saveCurrentSessionCache() {
   const sid = state.sessionId;
   if (!sid || state.replaying || state.loadingSession) return;
   const meta = state.sessions.find((s) => s.sessionId === sid);
+  const prev = sessionCache.get(sid);
+  const prevMsgs = Array.isArray(prev?.messages) ? prev.messages : null;
+  const liveMsgs = cloneMessagesForCache(state.messages).slice(-CACHE_MAX_MESSAGES);
+  // 运行中刷新只能拿到本轮尾部：此时禁止用更短的消息覆盖之前完整的历史缓存
+  const keepPrevMessages = Boolean(
+    state.historyDeferred && prevMsgs && prevMsgs.length > liveMsgs.length
+  );
   const entry = {
     sessionId: sid,
     cwd: state.sessionCwd,
@@ -865,12 +1248,13 @@ function saveCurrentSessionCache() {
     cachedAt: Date.now(),
     turnId: state.turnId || "",
     turnSeq: state.turnSeq || 0,
+    historyDeferred: Boolean(state.historyDeferred),
     usage: state.usage ? { ...state.usage } : null,
     usageStats: state.usageStats ? { ...state.usageStats } : null,
     configOptions: state.configOptions ? state.configOptions.map((o) => ({ ...o })) : null,
     models: state.models || null,
     modes: state.modes || null,
-    messages: cloneMessagesForCache(state.messages),
+    messages: keepPrevMessages ? prevMsgs : liveMsgs,
   };
   sessionCache.delete(sid);
   sessionCache.set(sid, entry);
@@ -878,7 +1262,12 @@ function saveCurrentSessionCache() {
     const oldest = sessionCache.keys().next().value;
     if (oldest) sessionCache.delete(oldest);
   }
+  persistSessionCache();
+  persistAgentConfig();
 }
+
+restoreSessionCache();
+restoreAgentConfig();
 
 function updateCachedSessionOnDone(sid, { error = null, usage = null, usageStats = null, msgId = "" } = {}) {
   const cached = sid ? sessionCache.get(sid) : null;
@@ -904,6 +1293,8 @@ function updateCachedSessionOnDone(sid, { error = null, usage = null, usageStats
     cached.usage = { used: usage.totalTokens, size: activeMaxTokens() };
   }
   if (changed) cached.cachedAt = Date.now();
+  persistSessionCache();
+  persistAgentConfig();
 }
 
 function restoreFromSessionCache(cached, sessionId, targetCwd, title) {
@@ -913,11 +1304,12 @@ function restoreFromSessionCache(cached, sessionId, targetCwd, title) {
   state.messages = cloneMessagesForCache(cached.messages);
   state.usage = cached.usage ? { ...cached.usage } : null;
   state.usageStats = cached.usageStats ? { ...cached.usageStats } : null;
-  if (cached.configOptions) state.configOptions = cached.configOptions;
-  if (cached.models) state.models = cached.models;
-  if (cached.modes) state.modes = cached.modes;
+  if (Array.isArray(cached.configOptions) && cached.configOptions.length) state.configOptions = cached.configOptions;
+  if (cached.models && (cached.models.currentModelId || (cached.models.availableModels || []).length)) state.models = cached.models;
+  if (cached.modes && (cached.modes.currentModeId || (cached.modes.availableModes || []).length)) state.modes = cached.modes;
   resetTurnSync();
   if (cached.turnId) state.turnId = cached.turnId;
+  if (cached.historyDeferred) state.historyDeferred = true;
   if (cached.turnSeq > 0) {
     state.turnSeq = cached.turnSeq;
     for (let i = 1; i <= cached.turnSeq; i++) state.appliedSeqs.add(i);
@@ -927,6 +1319,10 @@ function restoreFromSessionCache(cached, sessionId, targetCwd, title) {
 
 export async function loadSession(sessionId, cwd, title) {
   if (!sessionId) return;
+  const deferredHistoryLoad = Boolean(
+    (state.sessionId === sessionId && state.historyDeferred) ||
+    sessionCache.get(sessionId)?.historyDeferred
+  );
   state.pendingRefillMsgId = "";
   const inp = $("input");
   if (inp && state.sessionId) saveDraft(state.sessionId, inp.value);
@@ -937,6 +1333,7 @@ export async function loadSession(sessionId, cwd, title) {
   saveCurrentSessionCache();
   finishReplaySettle();
   const myToken = ++loadToken;
+  creatingSession = false;
   const targetCwd = cwd || AGY_DIR;
   const metaForTitle = state.sessions.find((s) => s.sessionId === sessionId);
   const pickedTitle = title ? pickChineseSessionTitle(title, metaForTitle?.preview || title) : "";
@@ -958,6 +1355,8 @@ export async function loadSession(sessionId, cwd, title) {
   state.disconnectedWhileBusy = false;
   state.replaying = false;
   state.loadingSession = true;
+  state.historyDeferred = deferredHistoryLoad;
+  clearThinkControllers();
   state.messages = [];
   state.usage = null;
   state.usageStats = null;
@@ -971,9 +1370,14 @@ export async function loadSession(sessionId, cwd, title) {
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null);
   if (myToken !== loadToken) return;
+  if (turn?.agyPid) {
+    if (!state.health) state.health = {};
+    state.health.agy = { ...(state.health.agy || {}), pid: turn.agyPid, alive: true };
+  }
 
   const cached = sessionCache.get(sessionId);
-  const curAgyPid = state.health?.agy?.pid || null;
+  const curAgyPid = turn?.agyPid || state.health?.agy?.pid || null;
+  const backendKnowsSession = turn?.sessionKnown !== false;
   const meta = state.sessions.find((s) => s.sessionId === sessionId);
   const cachedTailCompact = Boolean(
     cached?.messages?.length &&
@@ -984,6 +1388,12 @@ export async function loadSession(sessionId, cwd, title) {
   // 目标会话正在后台运行或挂着未完成的后台任务：严禁调 session/load（agy acp 会 ForceStopCascadeTree 杀掉运行中的任务与子任务）
   const turnActive = Boolean(turn?.ok && turn.found && (turn.busy || turn.bgWaiting || turn.bgRunning));
   if (turnActive) {
+    const hasCachedHistory = Boolean(cached && Array.isArray(cached.messages) && cached.messages.length > 0);
+    const cacheLooksPartial = Boolean(
+      cached && Number(meta?.stepCount) > 10 && cached.messages.length < 10
+    );
+    // 只要刷新时本会话仍在生成，本轮前面的增量就可能缺失，结束后都需要补一次完整历史
+    state.historyDeferred = deferredHistoryLoad || Boolean(turn.promptBusy) || !hasCachedHistory || cacheLooksPartial || Boolean(cached?.historyDeferred);
     state.loadingSession = false;
     state.bgWaiting = Boolean(turn.bgWaiting);
     state.bgRunning = Boolean(turn.bgRunning);
@@ -992,7 +1402,8 @@ export async function loadSession(sessionId, cwd, title) {
     if (cached && (!curAgyPid || !cached.agyPid || cached.agyPid === curAgyPid)) {
       restoreFromSessionCache(cached, sessionId, targetCwd, targetTitle);
       const last = state.messages[state.messages.length - 1];
-      if (last && last.role === "assistant" && (turn.promptBusy || turn.bgRunning)) {
+      const sameTurn = !cached.turnId || !turn.turnId || cached.turnId === turn.turnId;
+      if (last && last.role === "assistant" && sameTurn && (turn.promptBusy || turn.bgRunning)) {
         last.streaming = true;
         setActiveAssistant(last);
         registerMsg(last);
@@ -1016,8 +1427,8 @@ export async function loadSession(sessionId, cwd, title) {
     return syncTurnAfterReconnect({ fromReload: true, silent: true });
   }
 
-  // 空闲且本地缓存新鲜、同 agy 进程：毫秒级秒切，无需重走 session/load
-  const sameAgy = !curAgyPid || !cached?.agyPid || cached.agyPid === curAgyPid;
+  // 空闲且本地缓存新鲜、同 agy 进程且后端已加载该会话：毫秒级秒切，无需重走 session/load
+  const sameAgy = Boolean(curAgyPid && cached?.agyPid && cached.agyPid === curAgyPid && backendKnowsSession);
   const latestTurnTs = Math.max(turn?.completedAt || 0, turn?.lastReactiveAt || 0);
   const noNewTurn = !turn?.found || (
     (!latestTurnTs || (cached && latestTurnTs <= cached.cachedAt)) &&
@@ -1025,7 +1436,13 @@ export async function loadSession(sessionId, cwd, title) {
   );
   const metaUnchanged = !meta || !cached?.metaUpdatedAt ||
     (meta.updatedAt === cached.metaUpdatedAt && meta.stepCount === cached.metaStepCount);
-  if (cached && cached.messages.length > 0 && sameAgy && noNewTurn && metaUnchanged) {
+  // 缓存被标记为“只含尾部”，或自身步数远大于消息数时，绝不能走秒切快路径
+  const cacheMsgCount = cached?.messages?.length || 0;
+  const cacheSelfPartial = Boolean(
+    cached && cacheMsgCount > 0 && cacheMsgCount <= 2 &&
+    (Number(cached.metaStepCount) > 10 || Number(turn?.seq) > 10)
+  );
+  if (cached && cached.messages.length > 0 && sameAgy && noNewTurn && metaUnchanged && !deferredHistoryLoad && !cacheSelfPartial) {
     state.loadingSession = false;
     restoreFromSessionCache(cached, sessionId, targetCwd, targetTitle);
     // 若离开期间压缩已完成，修正缓存里遗留的 running 状态
@@ -1048,6 +1465,8 @@ export async function loadSession(sessionId, cwd, title) {
     if (myToken !== loadToken) return;
     state.replaying = false;
     state.loadingSession = false;
+    state.historyDeferred = false;
+    historyReloadAttempts = 0;
     state.messages.forEach((m) => { if (m.role === "assistant") m.streaming = false; });
     if (cachedTailCompact && state.messages.length > 0) {
       const tail = state.messages[state.messages.length - 1];
@@ -1080,6 +1499,15 @@ export async function loadSession(sessionId, cwd, title) {
     finishReplaySettle();
     state.replaying = false;
     state.loadingSession = false;
+    if (deferredHistoryLoad) {
+      // 自动补全历史失败：保留缓存和标志稍后重试，绝不能新建会话顶掉用户当前对话
+      state.historyDeferred = true;
+      historyReloadAttempts += 1;
+      if (historyReloadAttempts <= 3) setTimeout(() => scheduleDeferredHistoryLoad(3000), 3000);
+      renderAll();
+      toast("完整历史暂未载入，稍后自动重试", "warn");
+      return;
+    }
     toast("加载会话失败: " + err.message, "error");
     return newSession(targetCwd);
   });
@@ -1119,6 +1547,11 @@ async function applyDefaultModelIfNeeded(sessionId) {
 
 export function newSession(cwd) {
   state.pendingRefillMsgId = "";
+  const prevSessionId = state.sessionId;
+  const prevMessages = state.messages;
+  const prevTitle = state.sessionTitle;
+  const prevCwd = state.sessionCwd;
+  clearPermissionCards();
   const inp = $("input");
   if (inp && state.sessionId) saveDraft(state.sessionId, inp.value);
   if (inp) {
@@ -1127,13 +1560,17 @@ export function newSession(cwd) {
   }
   saveCurrentSessionCache();
   state.queuedPrompt = null;
+  state.queuedCompact = null;
   renderQueueBar();
   updateComposerState();
   finishReplaySettle();
   const myToken = ++loadToken;
   const targetCwd = cwd || settings.defaultCwd || AGY_DIR;
+  creatingSession = true;
   state.replaying = false;
   state.loadingSession = false;
+  state.sessionId = "";
+  clearThinkControllers();
   state.messages = [];
   state.usage = null;
   state.usageStats = null;
@@ -1150,15 +1587,28 @@ export function newSession(cwd) {
   state.sessionCwd = targetCwd;
   renderAll();
   updateSidebarBadge();
+  updateComposerState();
   return rpc("session/new", { cwd: targetCwd, mcpServers: [] }, 10000).then(async (res) => {
     if (myToken !== loadToken) return;
     applySessionResult(res, res.sessionId, targetCwd, "新会话");
+    creatingSession = false;
     syncCurrentQueueState();
     await applyDefaultModelIfNeeded(res.sessionId);
     if (myToken !== loadToken) return;
     refreshSessionsList();
     fetchWorkspaceEnv(true);
-  }).catch((err) => toast("新建会话失败: " + err.message, "error"));
+  }).catch((err) => {
+    if (myToken === loadToken) {
+      creatingSession = false;
+      state.sessionId = prevSessionId;
+      state.messages = prevMessages;
+      state.sessionTitle = prevTitle;
+      state.sessionCwd = prevCwd;
+      renderAll();
+      updateComposerState();
+    }
+    toast("新建会话失败: " + err.message, "error");
+  });
 }
 
 export function setConfigOption(configId, value) {
@@ -1212,31 +1662,49 @@ export async function restartBridgeServer(force = false) {
 export function syncTurnAfterReconnect(opts = {}) {
   if (!state.sessionId) return Promise.resolve();
   if (turnSyncInFlight) return turnSyncInFlight;
+  clearTimeout(turnSyncRetryTimer);
+  turnSyncRetryTimer = null;
+  const targetSid = state.sessionId;
   const fromReload = Boolean(opts && opts.fromReload);
   const silent = Boolean(opts && opts.silent);
   const reqAfterSeq = state.turnSeq > 0 ? state.turnSeq : 0;
-  turnSyncInFlight = fetch(`/api/session/turn?sessionId=${encodeURIComponent(state.sessionId)}&afterSeq=${reqAfterSeq}`, { cache: "no-store" })
+  turnSyncInFlight = fetch(`/api/session/turn?sessionId=${encodeURIComponent(targetSid)}&afterSeq=${reqAfterSeq}`, { cache: "no-store" })
     .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
     .then(async (turn) => {
+      if (state.sessionId !== targetSid) return;
+      const hadLocalPending = Boolean(state.disconnectedWhileBusy || state.busy || hasStreamingAssistant() || hasRunningCompact());
       if (!turn?.ok || !turn.found) {
-        if (state.disconnectedWhileBusy || state.busy) {
+        if (hadLocalPending) {
+          const needReload = Boolean(state.disconnectedWhileBusy);
           state.disconnectedWhileBusy = false;
           state.busy = false;
           state.bgWaiting = false;
           state.bgRunning = false;
           state.bgTaskCount = 0;
           state.bgTasks = [];
+          clearInFlightPrompts(targetSid);
+          drainPendingSeqMap();
+          flushStream();
+          finalizeAllStreamingAssistantMessages();
+          resolveRunningCompacts(null, false);
+          saveCurrentSessionCache();
           syncTyping();
           syncScreenWakeLock();
-          return loadSession(state.sessionId, state.sessionCwd, state.sessionTitle);
+          if (needReload) {
+            return loadSession(state.sessionId, state.sessionCwd, state.sessionTitle);
+          }
+          fetchSessionUsage(targetSid);
+          return;
         }
+        updateComposerState();
         return;
       }
       let effectiveTurn = turn;
       if (effectiveTurn.turnId && state.turnId && effectiveTurn.turnId !== state.turnId && reqAfterSeq > 0) {
         resetTurnSync();
         state.turnId = effectiveTurn.turnId;
-        const r2 = await fetch(`/api/session/turn?sessionId=${encodeURIComponent(state.sessionId)}&afterSeq=0`, { cache: "no-store" });
+        const r2 = await fetch(`/api/session/turn?sessionId=${encodeURIComponent(targetSid)}&afterSeq=0`, { cache: "no-store" });
+        if (state.sessionId !== targetSid) return;
         if (r2.ok) effectiveTurn = await r2.json();
       }
       const isRunningOrBg = Boolean(effectiveTurn.busy || effectiveTurn.bgWaiting || effectiveTurn.bgRunning);
@@ -1248,8 +1716,12 @@ export function syncTurnAfterReconnect(opts = {}) {
       // 仅在完全空闲且增量被截断时才允许走 session/load 全量重建；运行中或有后台任务时绝不调 session/load 以防 ForceStopCascadeTree
       if (effectiveTurn.truncated && !isRunningOrBg) {
         state.disconnectedWhileBusy = false;
+        clearInFlightPrompts(targetSid);
         return loadSession(state.sessionId, state.sessionCwd, state.sessionTitle);
       }
+
+      const staleStreaming = hasStreamingAssistant();
+      const pendingCompact = hasRunningCompact();
 
       // 兜底防重：空闲会话且前端尚未建立 turnSeq 基线（如刚从历史加载或旧缓存恢复），
       // 桥接里残留的只是已完结的上一轮增量，不应再次追加到已有消息下方，直接对齐水位即可
@@ -1260,17 +1732,20 @@ export function syncTurnAfterReconnect(opts = {}) {
         !state.busy &&
         !state.disconnectedWhileBusy &&
         !isRunningOrBg &&
+        !staleStreaming &&
+        !pendingCompact &&
         !effectiveTurn.lastReactiveAt &&
         state.messages.length > 0
       ) {
         if (effectiveTurn.turnId) state.turnId = effectiveTurn.turnId;
         if (effectiveTurn.seq > 0) state.turnSeq = effectiveTurn.seq;
         saveCurrentSessionCache();
+        updateComposerState();
         return;
       }
 
       const hasUpdates = Array.isArray(effectiveTurn.updates) && effectiveTurn.updates.length > 0;
-      if (state.disconnectedWhileBusy || state.busy || hasUpdates || isRunningOrBg) {
+      if (state.disconnectedWhileBusy || state.busy || hasUpdates || isRunningOrBg || staleStreaming || pendingCompact) {
         // 仅在冷加载进入进行中回合且此前无实时 seq 时替换盘面草稿；常规断线重连严格走增量追加，绝不清空 timelineEl
         if (fromReload && reqAfterSeq === 0 && hasUpdates) {
           const active = getActiveAssistant();
@@ -1288,6 +1763,9 @@ export function syncTurnAfterReconnect(opts = {}) {
           }
         }
         const sorted = [...(effectiveTurn.updates || [])].sort((a, b) => (a.seq || 0) - (b.seq || 0));
+        if (sorted.length > 0 && state.turnSeq > 0 && (effectiveTurn.truncated || (sorted[0].seq || 0) > state.turnSeq + 1)) {
+          state.turnSeq = Math.max(state.turnSeq, (sorted[0].seq || 1) - 1);
+        }
         turnReplayLoop = true;
         try {
           sorted.forEach((item) => {
@@ -1300,58 +1778,91 @@ export function syncTurnAfterReconnect(opts = {}) {
         state.disconnectedWhileBusy = false;
 
         const promptBusy = effectiveTurn.promptBusy != null ? Boolean(effectiveTurn.promptBusy) : Boolean(effectiveTurn.busy);
-        if (!promptBusy && !effectiveTurn.bgRunning) {
+        const isReactiveStreaming = effectiveTurn.reactiveActive != null
+          ? Boolean(effectiveTurn.reactiveActive)
+          : Boolean(
+              effectiveTurn.bgRunning &&
+              effectiveTurn.lastReactiveAt > 0 &&
+              effectiveTurn.lastReactiveAt >= (effectiveTurn.completedAt || 0)
+            );
+
+        if (!promptBusy) {
+          clearInFlightPrompts(targetSid);
           state.busy = false;
-          const nowActive = getActiveAssistant();
-          if (nowActive) {
-            if (effectiveTurn.error && !nowActive.text) nowActive.text = "执行出错：" + effectiveTurn.error;
-            finalizeAssistantMessage(nowActive);
-            setActiveAssistant(null);
-          }
-          const pendingCompact = [...state.messages].reverse().find((m) => m.kind === "compact" && m.compactStatus === "running");
-          if (pendingCompact) {
-            if (effectiveTurn.error) {
-              pendingCompact.compactStatus = "error";
-              pendingCompact.compactError = effectiveTurn.error;
-            } else {
-              pendingCompact.compactStatus = "done";
-              toast("上下文已压缩");
+          if (!isReactiveStreaming) {
+            if (hasCrossedBackground() && !fromReload) {
+              const activeMsg = getActiveAssistant();
+              if (activeMsg) markUntranslatedThinksHidden(activeMsg);
+              for (const m of state.messages) {
+                if (m && m.role === "assistant" && m.streaming) markUntranslatedThinksHidden(m);
+              }
             }
-            updateCompactMsg(pendingCompact);
+            drainPendingSeqMap();
+            flushStream();
+            finalizeAllStreamingAssistantMessages(effectiveTurn.error || "");
+            resolveRunningCompacts(effectiveTurn.error || null, true);
           }
+          saveCurrentSessionCache();
           syncTyping();
           syncScreenWakeLock();
           refreshHeader();
-          if (hasUpdates && !silent) {
+          if (hadLocalPending || hasUpdates) {
+            fetchSessionUsage(targetSid);
             setTimeout(() => fetchQuota(true), 800);
             fetchWorkspaceEnv(true);
           }
+          if (!state.busy && !state.bgRunning && !effectiveTurn.error) {
+            setTimeout(() => flushQueuedPrompt(targetSid, { backendStartedCompact: hasRunningCompact() }), 120);
+          }
         } else {
-          state.busy = promptBusy;
+          state.busy = true;
           syncTyping();
           syncScreenWakeLock();
         }
+      } else {
+        updateComposerState();
       }
     })
     .catch(() => {
-      if (state.disconnectedWhileBusy || state.busy) {
-        state.disconnectedWhileBusy = false;
-        state.busy = false;
-        syncTyping();
-        syncScreenWakeLock();
+      if (state.sessionId !== targetSid) return;
+      if (state.disconnectedWhileBusy || state.busy || hasStreamingAssistant() || hasRunningCompact()) {
+        state.disconnectedWhileBusy = true;
+        if (document.visibilityState === "visible" && state.connected && !turnSyncRetryTimer) {
+          turnSyncRetryTimer = setTimeout(() => {
+            turnSyncRetryTimer = null;
+            if (state.sessionId === targetSid && document.visibilityState === "visible") {
+              syncTurnAfterReconnect({ silent: true });
+            }
+          }, 2000);
+        }
       }
+      updateComposerState();
     })
-    .finally(() => { turnSyncInFlight = null; });
+    .finally(() => {
+      turnSyncInFlight = null;
+      finishWakeSync();
+    });
   return turnSyncInFlight;
 }
 
 export function connect(forceRestart = false) {
-  if (forceRestart && ws) { try { ws.close(); } catch {} ws = null; }
+  if (forceRestart && ws) {
+    const oldWs = ws;
+    ws = null;
+    try { oldWs.close(); } catch {}
+  }
   if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
-  if (ws) { try { ws.close(); } catch {} ws = null; }
+  if (ws) {
+    const oldWs = ws;
+    ws = null;
+    try { oldWs.close(); } catch {}
+  }
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
-  ws = new WebSocket(proto + location.host + "/acp");
-  ws.onopen = () => {
+  const sock = new WebSocket(proto + location.host + "/acp");
+  ws = sock;
+  wsConnectStartedAt = Date.now();
+  sock.onopen = () => {
+    if (sock !== ws) return;
     reconnectAttempt = 0;
     lastWsMsgAt = Date.now();
     clearTimeout(connBannerTimer);
@@ -1360,6 +1871,7 @@ export function connect(forceRestart = false) {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true },
     }, 8000).then((res) => {
+      if (sock !== ws) return;
       state.connected = true;
       state.agentInfo = res?.agentInfo || null;
       state.agentCapabilities = res?.agentCapabilities || null;
@@ -1369,8 +1881,10 @@ export function connect(forceRestart = false) {
         $("engineInfo").textContent = `${res.agentInfo.name} ${res.agentInfo.version || ""}`;
       }
       reportClientVisibility(document.visibilityState === "visible");
-      refreshHeader();
+      scheduleDeferredHistoryLoad(800);
+      syncTyping();
       fetchQuota(false);
+      fetchTranslateConfig();
 
       const urlParams = new URLSearchParams(location.search);
       const urlSession = urlParams.get("session");
@@ -1383,6 +1897,7 @@ export function connect(forceRestart = false) {
         return refreshSessionsList();
       }
       return refreshSessionsList().then(() => {
+        if (sock !== ws) return;
         if (urlSession) {
           const hit = state.sessions.find((s) => s.sessionId === urlSession);
           return loadSession(urlSession, hit?.cwd || settings.defaultCwd, hit?.title || "");
@@ -1400,9 +1915,14 @@ export function connect(forceRestart = false) {
         }
         return newSession(settings.defaultCwd);
       });
-    }).catch((err) => toast("ACP 初始化失败: " + err.message, "error"));
+    }).catch((err) => {
+      if (sock !== ws) return;
+      toast("ACP 初始化失败: " + err.message, "error");
+      try { sock.close(); } catch {}
+    });
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (sock !== ws) return;
     lastWsMsgAt = Date.now();
     clearTimeout(pongWatchTimer);
     for (const rawLine of String(ev.data || "").split("\n")) {
@@ -1411,46 +1931,82 @@ export function connect(forceRestart = false) {
       try { handleIncoming(JSON.parse(line)); } catch {}
     }
   };
-  ws.onclose = () => {
+  sock.onclose = () => {
+    if (sock !== ws) return;
     clearTimeout(pongWatchTimer);
     ws = null;
     state.connected = false;
-    if (state.busy || state.bgWaiting || state.bgRunning) state.disconnectedWhileBusy = true;
+    clearPermissionCards();
+    if (state.busy || state.bgWaiting || state.bgRunning || hasStreamingAssistant() || hasRunningCompact()) {
+      state.disconnectedWhileBusy = true;
+    }
     pendingRpc.forEach((p, id) => {
       if (p.timer) clearTimeout(p.timer);
-      if (p.method === "session/prompt") pendingRpc.delete(id);
-      else { p.reject(new Error("连接断开")); pendingRpc.delete(id); }
+      if (p.method === "session/prompt") {
+        if (p.meta?.sid && p.meta?.promptToken) {
+          delInFlightPrompt(p.meta.sid, p.meta.promptToken);
+        }
+        pendingRpc.delete(id);
+      } else {
+        p.reject(new Error("连接断开"));
+        pendingRpc.delete(id);
+      }
     });
     syncTyping();
     refreshHeader();
     clearTimeout(connBannerTimer);
-    // 切后台短断连在 5 秒内静默自愈，仅在前台真正失联超过 5 秒时才展示顶部重连条
+    // 切后台短断连在 5 秒内静默自愈；已连续失败多次时立即展示唤醒条
+    const bannerDelay = reconnectAttempt >= 2 ? 0 : 5000;
     connBannerTimer = setTimeout(() => {
       if (state.connected || document.visibilityState !== "visible" || !$("connBanner")) return;
       const cbt = $("connBanner").querySelector(".cbtext");
       if (cbt) {
         cbt.textContent = reconnectAttempt <= 2
           ? "正在静默恢复本地连接…"
-          : "连不上本地 ACP 桥 · 请在 Termux 运行 ./scripts/antigravity-mobile";
+          : "后台服务已休眠 · 点「一键唤醒」恢复";
       }
       $("connBanner").classList.remove("hidden");
-    }, 5000);
+    }, bannerDelay);
     clearTimeout(reconnectTimer);
     const wait = Math.min(8000, 500 * Math.pow(1.4, reconnectAttempt++));
     reconnectTimer = setTimeout(() => connect(), wait);
   };
-  ws.onerror = () => {};
+  sock.onerror = () => {};
 }
 
 setInterval(() => {
   if (document.visibilityState !== "visible") return;
   if (ws && ws.readyState === 1) {
+    if (!state.connected && Date.now() - wsConnectStartedAt > 9000) {
+      connect(true);
+      return;
+    }
     try { ws.send(JSON.stringify({ jsonrpc: "2.0", method: "agy/ping" })); } catch {}
   }
-  if ((state.busy || state.bgWaiting || state.bgRunning) && state.sessionId && Date.now() - lastWsMsgAt > 10000) {
+  if ((state.busy || state.bgWaiting || state.bgRunning || hasStreamingAssistant() || hasRunningCompact()) && state.sessionId && Date.now() - lastWsMsgAt > 10000) {
     syncTurnAfterReconnect({ silent: true });
   }
 }, 15000);
+
+export function handleBackgroundPause() {
+  pauseTranslationsForBackground();
+}
+
+export function handleForegroundResume() {
+  if (document.visibilityState !== "visible") return;
+  const needSync = Boolean(
+    state.sessionId && (
+      state.busy || state.bgWaiting || state.bgRunning ||
+      state.disconnectedWhileBusy || !state.connected ||
+      hasStreamingAssistant() || hasRunningCompact() || turnSyncInFlight
+    )
+  );
+  if (needSync) {
+    beginWakeSyncWait(1800);
+  }
+  resumeTranslationsFromForeground();
+  wakeReconnect();
+}
 
 export function wakeReconnect() {
   clearTimeout(wakeDebounceTimer);
@@ -1462,6 +2018,20 @@ export function wakeReconnect() {
       connect();
       return;
     }
+    if (ws.readyState === 0) {
+      if (Date.now() - wsConnectStartedAt > 4500) {
+        clearTimeout(reconnectTimer);
+        reconnectAttempt = 0;
+        connect(true);
+      }
+      return;
+    }
+    if (ws.readyState === 1 && !state.connected) {
+      clearTimeout(reconnectTimer);
+      reconnectAttempt = 0;
+      connect(true);
+      return;
+    }
     if (ws.readyState === 1) {
       clearTimeout(pongWatchTimer);
       try {
@@ -1469,14 +2039,17 @@ export function wakeReconnect() {
         // Android Chrome 从后台解冻时主线程与本地 socket 恢复可能需要 2~4 秒，放宽至 6 秒避免误杀健康连接
         pongWatchTimer = setTimeout(() => {
           if (ws && ws.readyState === 1 && document.visibilityState === "visible") {
-            if (state.busy || state.bgWaiting || state.bgRunning) state.disconnectedWhileBusy = true;
+            if (state.busy || state.bgWaiting || state.bgRunning || hasStreamingAssistant() || hasRunningCompact()) {
+              state.disconnectedWhileBusy = true;
+            }
             try { ws.close(); } catch {}
           }
         }, 6000);
       } catch {
         try { ws.close(); } catch {}
       }
-      if (state.sessionId && (state.disconnectedWhileBusy || state.busy || state.bgWaiting || state.bgRunning || state.messages.length > 0)) {
+      updateComposerState();
+      if (state.sessionId && (state.disconnectedWhileBusy || state.busy || state.bgWaiting || state.bgRunning || hasStreamingAssistant() || hasRunningCompact() || state.messages.length > 0)) {
         syncTurnAfterReconnect({ silent: true });
       }
     }
@@ -1489,28 +2062,71 @@ export function renderQueueBar() {
   const txt = $("queueText");
   if (!bar || !txt) return;
   const q = getSessionQueue(state.sessionId);
+  const qc = getSessionCompactQueue(state.sessionId);
+  const badge = $("queueBadge");
+  const editBtn = $("queueEdit");
+  const cancelBtn = $("queueCancel");
   state.queuedPrompt = q;
-  bar.classList.toggle("hidden", !q);
-  if (q) txt.textContent = q.rawText || (q.thumbs?.length ? `[${q.thumbs.length} 张图片]` : "待发送消息");
+  state.queuedCompact = qc;
+  const visible = Boolean(q || qc);
+  bar.classList.toggle("hidden", !visible);
+  if (badge) badge.textContent = qc ? "排队压缩" : "已排队";
+  if (editBtn) editBtn.classList.toggle("hidden", Boolean(qc) || !q);
+  if (cancelBtn) cancelBtn.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  const promptLabel = (p) => p.rawText || (p.thumbs?.length ? `[${p.thumbs.length} 张图片]` : "待发送消息");
+  if (qc && q) {
+    txt.textContent = `回答完成后先压缩上下文，再发送：${promptLabel(q)}`;
+  } else if (qc) {
+    txt.textContent = `回答完成后自动压缩上下文 (${qc.rawText || "/compact"})`;
+  } else {
+    txt.textContent = promptLabel(q);
+  }
 }
 
 export function cancelQueuedPrompt(restoreToInput = false) {
-  const q = getSessionQueue(state.sessionId);
-  setSessionQueue(state.sessionId, null);
+  const sid = state.sessionId;
+  const q = getSessionQueue(sid);
+  const qc = getSessionCompactQueue(sid);
+  if (!q && !qc) return;
+  if (qc) {
+    setSessionCompactQueue(sid, null);
+    cancelCompactQueueOnServer(sid);
+  }
+  if (q) setSessionQueue(sid, null);
   renderQueueBar();
-  if (restoreToInput && q && $("input")) {
-    if (q.refillMsgId) state.pendingRefillMsgId = q.refillMsgId;
-    $("input").value = q.rawText || "";
-    $("input").focus();
-    autoResizeInput();
+  if (restoreToInput) {
+    const target = q || qc;
+    if (target && $("input")) {
+      if (target.refillMsgId) state.pendingRefillMsgId = target.refillMsgId;
+      $("input").value = target.rawText || "";
+      $("input").focus();
+      autoResizeInput();
+    }
   }
   updateComposerState();
+  if (qc) toast("已取消排队压缩");
 }
 
-export function flushQueuedPrompt(targetSid = state.sessionId) {
+export function flushQueuedPrompt(targetSid = state.sessionId, opts = {}) {
   const sid = targetSid || state.sessionId;
+  if (!state.connected || !sid) return;
+  const qCompact = getSessionCompactQueue(sid);
+  if (qCompact) {
+    if (sid === state.sessionId && (state.busy || state.bgRunning)) return;
+    setSessionCompactQueue(sid, null);
+    if (sid === state.sessionId) {
+      renderQueueBar();
+      updateComposerState();
+    }
+    const backendStarted = Boolean(opts?.backendStartedCompact)
+      || (sid === state.sessionId && hasRunningCompact());
+    if (!backendStarted) dispatchPromptPayload(qCompact, sid);
+    // 压缩完成后由下一轮 flush 再发普通排队消息
+    return;
+  }
   const q = getSessionQueue(sid);
-  if (!q || !state.connected || !sid) return;
+  if (!q) return;
   if (sid === state.sessionId && (state.busy || state.bgRunning)) return;
   setSessionQueue(sid, null);
   if (sid === state.sessionId) {
@@ -1524,7 +2140,7 @@ export function updateComposerState() {
   const hasText = $("input").value.trim().length > 0;
   const hasReadyAtt = state.pendingAttachments.some((a) => !a.loading && !a.failed);
   const anyLoading = state.pendingAttachments.some((a) => a.loading);
-  const canSendNow = Boolean(state.connected && !anyLoading && (hasText || hasReadyAtt));
+  const canSendNow = Boolean(state.sessionId && state.connected && !anyLoading && (hasText || hasReadyAtt));
   const curQ = getSessionQueue(state.sessionId);
   state.queuedPrompt = curQ;
   const queueMode = settings.insertMode === "queue";
@@ -1558,23 +2174,42 @@ export function updateComposerState() {
 export function autoResizeInput() {
   const input = $("input");
   input.style.height = "auto";
-  input.style.height = Math.min(160, Math.max(24, input.scrollHeight)) + "px";
+  input.style.height = Math.min(172, Math.max(50, input.scrollHeight)) + "px";
 }
 
-export function compactSession() {
+export function compactSession(rawText = "/compact") {
   if (!state.connected || !state.sessionId) {
     toast("尚未连接到后端", "warn");
     return false;
   }
-  if (state.busy) {
-    toast("当前有任务正在运行，请稍后再压缩", "warn");
-    return false;
-  }
+  const text = String(rawText || "/compact").trim() || "/compact";
+  if (isWorkingNow(state.sessionId)) return queueCompactPrompt(text);
   if (!state.messages.length) {
     toast("当前会话暂无可压缩的历史对话", "warn");
     return false;
   }
-  return sendPrompt("/compact", { bypassInput: true });
+  return sendPrompt(text, { bypassInput: true });
+}
+
+// 旧桥（尚未重启）无后端百分比压缩时的前端兜底，仅在后端能力缺失时生效
+let lastFrontendCompactAt = 0;
+function maybeTriggerFrontendAutoCompact(sid = state.sessionId, used, size) {
+  if (state.health?.autoCompact?.capabilities?.pctAutoCompact) return false;
+  if (settings.autoCompact === false || !state.connected) return false;
+  const targetSid = sid || state.sessionId;
+  if (!targetSid || targetSid !== state.sessionId) return false;
+  if (!state.sessionId || state.loadingSession || state.replaying) return false;
+  if (state.busy || state.bgRunning || getInFlightCount(targetSid) > 0) return false;
+  if (hasRunningCompact()) return false;
+  const u = used != null ? Number(used) : Number(state.usage?.used || 0);
+  const s = size != null ? Number(size) : Number(state.usage?.size || activeMaxTokens());
+  if (!(u > 0) || !(s > 0)) return false;
+  if ((u / s) * 100 < Number(settings.autoCompactPct || 45)) return false;
+  const now = Date.now();
+  if (now - lastFrontendCompactAt < 3 * 60 * 1000) return false;
+  lastFrontendCompactAt = now;
+  compactSession();
+  return true;
 }
 
 function consumeRefillMessage(refillMsgId) {
@@ -1603,6 +2238,18 @@ export function sendPrompt(overrideText, opts = {}) {
   if (isCompact && !state.messages.length) {
     toast("当前会话暂无可压缩的历史对话", "warn");
     return false;
+  }
+
+  // 任务进行中的压缩请求一律排队，绝不中途硬插或报错拒绝
+  if (isCompact && isWorkingNow(state.sessionId)) {
+    if (!bypassInput) {
+      input.value = "";
+      saveDraft(state.sessionId, "");
+      autoResizeInput();
+      state.pendingAttachments = [];
+      renderTray();
+    }
+    return queueCompactPrompt(rawText);
   }
 
   const refillMsgId = bypassInput ? "" : (state.pendingRefillMsgId || "");
@@ -1699,20 +2346,21 @@ function dispatchPromptPayload({ rawText, fullText, promptBlocks, thumbs, isComp
   const promptToken = ++promptSeq;
   addInFlightPrompt(sid, promptToken);
 
-  rpc("session/prompt", { sessionId: sid, prompt: promptBlocks }, 0).then((res) => {
+  rpc("session/prompt", { sessionId: sid, prompt: promptBlocks }, 0, { sid, promptToken }).then((res) => {
     delInFlightPrompt(sid, promptToken);
-    const stillBusy = getInFlightCount(sid) > 0;
+    const backendCompactRunning = !isCompact && isCurrent() && hasRunningCompact();
+    const stillBusy = getInFlightCount(sid) > 0 || backendCompactRunning;
     if (!isCurrent()) {
       updateCachedSessionOnDone(sid, { isCompact, msgId: uMsg.id, usage: res?.usage });
       if (!stillBusy) setTimeout(() => flushQueuedPrompt(sid), 120);
       return;
     }
-    const wasBusy = state.busy;
+    const wasBusy = state.busy && !backendCompactRunning;
     const durSec = turnStartedAt ? Math.round((Date.now() - turnStartedAt) / 1000) : 0;
     if (!stillBusy) state.busy = false;
     const active = getActiveAssistant();
     let replyPreview = "";
-    if (active && !stillBusy) {
+    if (active && getInFlightCount(sid) === 0) {
       replyPreview = String(active.text || "").trim().slice(0, 100);
       finalizeAssistantMessage(active);
       setActiveAssistant(null);
@@ -1788,6 +2436,7 @@ function dispatchPromptPayload({ rawText, fullText, promptBlocks, thumbs, isComp
 
 export function stopTurn() {
   if (!state.busy || !state.sessionId) return;
+  clearPermissionCards();
   rpc("session/cancel", { sessionId: state.sessionId }, 4000).catch(() => {});
   toast("已发送停止指令");
 }

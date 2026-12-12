@@ -91,7 +91,7 @@ function fmtInline(s) {
   let b = esc(s);
   b = b.replace(/`([^`\n]+)`/g, (_m, inner) => {
     const raw = inner.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-    if (DOC_EXT_RE.test(raw) && !raw.includes("..")) {
+    if (raw.includes("/") && DOC_EXT_RE.test(raw) && !raw.includes("..")) {
       return `<code class="doc-code-link" role="button" tabindex="0" data-doc-path="${esc(raw)}" title="在侧栏打开">${inner}</code>`;
     }
     return `<code>${inner}</code>`;

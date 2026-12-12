@@ -1,7 +1,16 @@
 import { $, el, esc, svgIcon, fmtSize, fmtDuration, haptic, toast, copyText, shouldReduceMotion, state, settings } from "./state.js";
 import { md, markdownToPlainText, renderDiffHtml, buildUnifiedDiff, isUnifiedDiffText } from "./markdown.js";
+import {
+  clearThinkControllers, computeTranslateKey, firstCleanLine, getCachedTranslation,
+  getForegroundEpoch, getThinkUiState, isKeyPendingTranslation, isPageVisible,
+  isTranslateBackendUnavailable, needsThinkTranslation, needsToolTranslation,
+  normalizeThinkText, normalizeToolText, onTranslationsUpdated, requestFullThinkTranslation,
+  requestLatestSliceTranslation, requestTranslation, selectGroupReasoningSteps,
+  splitThoughtDisplayParts, syncThinkPartShowcase
+} from "./translate.js";
 
 const nodes = new Map();
+let loadingHintTimer = 0;
 let msgById = Object.create(null);
 let activeAssistant = null;
 let msgIdSeq = 0;
@@ -55,13 +64,17 @@ function bottomGap() {
   const chat = $("chat");
   return chat.scrollHeight - chat.scrollTop - chat.clientHeight;
 }
+let lastToBottomShow = false;
 function updateToBottom() {
   const show = !state.follow && bottomGap() > FOLLOW_SHOW_PX;
+  if (show === lastToBottomShow) return;
+  lastToBottomShow = show;
   const btn = $("toBottom");
   if (!btn) return;
-  btn.classList.remove("hidden");
+  if (show) btn.classList.remove("hidden");
   btn.classList.toggle("is-visible", show);
   btn.setAttribute("aria-hidden", show ? "false" : "true");
+  window.LiquidGlass?.refresh(btn);
 }
 function setChatScroll(top) {
   cancelSmoothScroll();
@@ -117,15 +130,49 @@ export function smoothScrollToBottom() {
 
 export function initChatScroll() {
   const chat = $("chat");
+  let lastChatTop = chat.scrollTop;
+  let chatTouchY = 0;
+  let chatPointerDown = false;
   chat.addEventListener("scroll", () => {
-    if (programmaticScroll) { updateToBottom(); return; }
+    const cur = chat.scrollTop;
+    if (programmaticScroll) {
+      lastChatTop = cur;
+      updateToBottom();
+      return;
+    }
     const gap = bottomGap();
-    if (gap <= FOLLOW_RESTORE_PX) state.follow = true;
-    else if (gap > FOLLOW_LEAVE_PX) state.follow = false;
+    if (cur < lastChatTop - 3) {
+      state.follow = false;
+    } else if (!chatPointerDown && gap <= FOLLOW_RESTORE_PX) {
+      state.follow = true;
+    } else if (gap > FOLLOW_LEAVE_PX) {
+      state.follow = false;
+    }
+    lastChatTop = cur;
     updateToBottom();
   }, { passive: true });
-  chat.addEventListener("touchstart", () => { cancelSmoothScroll(); }, { passive: true });
-  chat.addEventListener("touchmove", () => { cancelSmoothScroll(); userScrollUntil = Date.now() + 700; }, { passive: true });
+  chat.addEventListener("touchstart", (e) => {
+    chatPointerDown = true;
+    chatTouchY = e.touches?.[0]?.clientY ?? 0;
+    cancelSmoothScroll();
+    userScrollUntil = Date.now() + 700;
+  }, { passive: true });
+  chat.addEventListener("touchmove", (e) => {
+    const y = e.touches?.[0]?.clientY ?? 0;
+    if (chatTouchY && y - chatTouchY > 4) state.follow = false;
+    cancelSmoothScroll();
+    userScrollUntil = Date.now() + 700;
+    updateToBottom();
+  }, { passive: true });
+  const endChatTouch = () => {
+    chatPointerDown = false;
+    if (bottomGap() <= FOLLOW_RESTORE_PX && !state.follow) {
+      state.follow = true;
+      updateToBottom();
+    }
+  };
+  chat.addEventListener("touchend", endChatTouch, { passive: true });
+  chat.addEventListener("touchcancel", endChatTouch, { passive: true });
   chat.addEventListener("wheel", (e) => {
     if (e.deltaY < 0) { cancelSmoothScroll(); state.follow = false; userScrollUntil = Date.now() + 700; updateToBottom(); }
   }, { passive: true });
@@ -281,12 +328,71 @@ function toolLineSuffix(v) {
   return ` (L${m[1]}${m[2] && m[2] !== m[1] ? `-${m[2]}` : ""})`;
 }
 
-export function formatToolPurpose(tool) {
+// ---------- Lazy Viewport Observer for Historical Translations ----------
+const RECENT_AUTO_TRANSLATE_MSGS = 8;
+let lazyTrObserver = null;
+const lazyTrCallbacks = new WeakMap();
+
+function getLazyTrObserver() {
+  if (lazyTrObserver || typeof IntersectionObserver === "undefined") return lazyTrObserver;
+  const root = $("chat") || null;
+  lazyTrObserver = new IntersectionObserver((entries) => {
+    for (const ent of entries) {
+      if (!ent.isIntersecting) continue;
+      const target = ent.target;
+      target.dataset.trVisible = "1";
+      lazyTrObserver.unobserve(target);
+      const cb = lazyTrCallbacks.get(target);
+      lazyTrCallbacks.delete(target);
+      if (typeof cb === "function") cb();
+    }
+  }, { root, rootMargin: "450px 0px" });
+  return lazyTrObserver;
+}
+
+function observeLazyTranslate(elNode, cb) {
+  if (!elNode || elNode.dataset.trVisible === "1") return;
+  const obs = getLazyTrObserver();
+  if (!obs) {
+    elNode.dataset.trVisible = "1";
+    cb();
+    return;
+  }
+  if (!lazyTrCallbacks.has(elNode)) {
+    lazyTrCallbacks.set(elNode, cb);
+    obs.observe(elNode);
+  }
+}
+
+function shouldAutoTranslateNow(msg, elNode) {
+  if (!msg || msg.streaming) return true;
+  if (elNode?.dataset?.trVisible === "1") return true;
+  const idx = state.messages.indexOf(msg);
+  if (idx < 0) return true;
+  return idx >= state.messages.length - RECENT_AUTO_TRANSLATE_MSGS;
+}
+
+export function formatToolPurpose(tool, msg = null, elNode = null) {
   if (!tool) return "";
+  const idx = msg ? state.messages.indexOf(msg) : -1;
+  const toolPrio = msg?.streaming ? 10 : (1 + Math.min(8, Math.max(0, idx) * 0.1));
   const raw = tool.rawArgs && typeof tool.rawArgs === "object" ? tool.rawArgs : null;
   const preferred = raw && (raw.toolSummary || raw.Description || raw.description);
   if (typeof preferred === "string" && preferred.trim()) {
-    return preferred.trim().split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, 120) || "";
+    const cleanPref = preferred.trim().split(/\r?\n/).find((l) => l.trim())?.trim().slice(0, 120) || "";
+    const normPref = normalizeToolText(cleanPref);
+    if (settings.translateThinking !== false && settings.translateTools !== false && !isTranslateBackendUnavailable() && needsToolTranslation(normPref)) {
+      const key = computeTranslateKey("tool", normPref);
+      tool._zhPurposeKey = key;
+      const hit = getCachedTranslation(key);
+      if (hit?.summary) return hit.summary;
+      if (shouldAutoTranslateNow(msg, elNode)) {
+        requestTranslation("tool", normPref, toolPrio);
+      } else if (elNode) {
+        observeLazyTranslate(elNode, () => requestTranslation("tool", normPref, toolPrio));
+      }
+    }
+    return cleanPref;
   }
   let args = raw;
   if (!args) {
@@ -319,6 +425,18 @@ export function formatToolPurpose(tool) {
   if (query) return `“${query.replace(/\s+/g, " ").slice(0, 100)}”`;
   const summary = String(tool.summary || "").trim().replace(/\s+/g, " ");
   if (!summary) return "";
+  const normSum = normalizeToolText(summary);
+  if (settings.translateThinking !== false && settings.translateTools !== false && !isTranslateBackendUnavailable() && needsToolTranslation(normSum)) {
+    const key = computeTranslateKey("tool", normSum);
+    tool._zhPurposeKey = key;
+    const hit = getCachedTranslation(key);
+    if (hit?.summary) return hit.summary;
+    if (shouldAutoTranslateNow(msg, elNode)) {
+      requestTranslation("tool", normSum, toolPrio);
+    } else if (elNode) {
+      observeLazyTranslate(elNode, () => requestTranslation("tool", normSum, toolPrio));
+    }
+  }
   if (summary.length <= 120) return summary;
   return summary.slice(0, 117) + "…";
 }
@@ -353,7 +471,7 @@ function toolCard(n, tool, container, isActiveRunning = false) {
   ico.innerHTML = svgIcon(TOOL_ICONS[kind] || "tool", 14);
   const act = el("span", "tool-act", humanizeToolVerb(tool.name || tool.kind, tool.kind));
   const sep = el("span", "tool-sep");
-  const purpose = el("span", "tool-purpose", formatToolPurpose(tool));
+  const purpose = el("span", "tool-purpose", formatToolPurpose(tool, n?.msg, det));
   const diffStat = el("span", "tool-diff-stat tnum hidden");
   const dur = el("span", "tool-dur tnum", "");
   const chev = el("span", "tool-chev");
@@ -408,6 +526,11 @@ function toolCard(n, tool, container, isActiveRunning = false) {
   const ref = {
     update(t, activeFlag = false) {
       latestToolRef = t;
+      const entry = n.tools.get(t.id);
+      if (entry) {
+        entry._tool = t;
+        entry._activeFlag = activeFlag;
+      }
       act.textContent = humanizeToolVerb(t.name || t.kind, t.kind);
       const nextKind = toolKind(t.name || t.kind, t.kind);
       det.setAttribute("data-kind", nextKind);
@@ -418,7 +541,7 @@ function toolCard(n, tool, container, isActiveRunning = false) {
       det.classList.toggle("is-error", st === "error");
       det.classList.toggle("is-active-running", Boolean(activeFlag && st === "running"));
 
-      const purposeText = formatToolPurpose(t);
+      const purposeText = formatToolPurpose(t, n?.msg, det);
       purpose.textContent = purposeText;
       sep.classList.toggle("hidden", !purposeText);
       purpose.classList.toggle("hidden", !purposeText);
@@ -485,7 +608,7 @@ function toolCard(n, tool, container, isActiveRunning = false) {
     },
   };
   det._ref = ref;
-  n.tools.set(tool.id, { el: det, _ref: ref });
+  n.tools.set(tool.id, { el: det, _ref: ref, _tool: tool, _activeFlag: isActiveRunning });
   container.appendChild(det);
   ref.update(tool, isActiveRunning);
 }
@@ -495,6 +618,8 @@ setInterval(() => {
   if (!msgsEl) return;
   const cards = msgsEl.querySelectorAll('.tool-item[data-status="running"]');
   cards.forEach((c) => c._ref?.tick?.());
+  const procs = msgsEl.querySelectorAll('.proc-card.is-running');
+  procs.forEach((p) => p._tick?.());
 }, 1000);
 
 // ---------- Chronological Assistant Parts ----------
@@ -530,57 +655,6 @@ export function appendAssistantToolPart(msg, tool) {
   else parts.push({ type: "tools", tools: [tool] });
 }
 
-function renderToolsPart(n, part, ref, finalizeAll) {
-  const list = Array.isArray(part.tools) ? part.tools : [];
-  const running = [];
-  const finished = [];
-  for (const t of list) {
-    if (!finalizeAll && normalizeToolStatus(t.status) === "running") running.push(t);
-    else finished.push(t);
-  }
-  const latestRunning = running.length ? running[running.length - 1] : null;
-  const useGroup = settings.autoCollapseTools !== false && finished.length >= 3;
-
-  if (!useGroup) {
-    ref.groupPill.classList.add("hidden");
-    ref.groupBody.classList.add("hidden");
-    for (const t of list) {
-      toolCard(n, t, ref.activeSlot, t === latestRunning);
-    }
-    return;
-  }
-
-  const collapsedTools = finished.concat(running.slice(0, Math.max(0, running.length - 1)));
-  for (const t of collapsedTools) {
-    toolCard(n, t, ref.groupBody, false);
-  }
-  if (latestRunning) {
-    toolCard(n, latestRunning, ref.activeSlot, true);
-  }
-
-  const errCount = finished.filter((t) => {
-    const st = normalizeToolStatus(t.status);
-    return st === "error" || st === "cancelled";
-  }).length;
-  const extraRun = running.length > 1 ? running.length - 1 : 0;
-  const open = Boolean(part.groupOpen);
-
-  ref.groupPill.classList.remove("hidden");
-  ref.groupPill.classList.toggle("open", open);
-  ref.groupPill.classList.toggle("has-err", errCount > 0);
-  ref.groupPill.setAttribute("aria-expanded", open ? "true" : "false");
-  ref.groupBody.classList.toggle("hidden", !open);
-
-  const icoName = errCount > 0 ? "alert" : "check";
-  let label = `已完成 ${finished.length} 步操作`;
-  if (errCount > 0) label += `（${errCount} 异常）`;
-  if (extraRun > 0) label += ` · +${extraRun} 并行`;
-  const hint = open ? "点击收起" : "点击展开";
-  ref.groupPillIco.innerHTML = svgIcon(icoName, 13);
-  ref.groupPillLabel.textContent = label;
-  ref.groupPillHint.textContent = hint;
-}
-
 export function extractLiveThinkLine(rawText, streaming) {
   const cleaned = String(rawText == null ? "" : rawText)
     .replace(/<signature>[\s\S]*?(?:<\/signature>|$)/g, "")
@@ -595,85 +669,894 @@ export function extractLiveThinkLine(rawText, streaming) {
   return lines[idx];
 }
 
+// ---------- Process Showcase (Unified Thought Stream + Live Action Ribbon) ----------
+function groupTimelineSegments(parts) {
+  const segs = [];
+  let curProc = null;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.type === "think" || p.type === "tools") {
+      if (!curProc) {
+        curProc = { type: "process", thinkParts: [], tools: [], lastPartIdx: i, lastPartType: p.type };
+        segs.push(curProc);
+      }
+      if (p.type === "think") curProc.thinkParts.push({ part: p, partIdx: i });
+      else if (Array.isArray(p.tools)) curProc.tools.push(...p.tools);
+      curProc.lastPartIdx = i;
+      curProc.lastPartType = p.type;
+    } else {
+      curProc = null;
+      segs.push({ type: "text", part: p, partIdx: i });
+    }
+  }
+  return segs;
+}
+
+function getProcState(msg, segIdx) {
+  if (!msg._procState) msg._procState = Object.create(null);
+  if (!msg._procState[segIdx]) {
+    msg._procState[segIdx] = {
+      toolsOpen: false,
+      showRaw: false,
+      expandAllSteps: false,
+      forceFullAll: false,
+      startedAt: Date.now(),
+      endedAt: 0,
+    };
+  }
+  return msg._procState[segIdx];
+}
+
+function renderThoughtRichText(container, text) {
+  const segs = splitThoughtDisplayParts(text);
+  const frag = document.createDocumentFragment();
+  for (const seg of segs) {
+    if (seg.isSkip) {
+      const span = document.createElement("span");
+      span.className = "proc-skip-marker";
+      span.textContent = seg.text;
+      frag.appendChild(span);
+    } else {
+      frag.appendChild(document.createTextNode(seg.text));
+    }
+  }
+  container.replaceChildren(frag);
+}
+
+function stopAutoFollow(ref) {
+  if (ref.autoScrollRaf) {
+    cancelAnimationFrame(ref.autoScrollRaf);
+    ref.autoScrollRaf = 0;
+  }
+  ref.autoScrolling = false;
+}
+
+function syncViewportScrollState(ref) {
+  const vp = ref.viewport;
+  if (!vp) return;
+  const expanded = Boolean(ref.isExpanded);
+  const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+  const scrollable = !expanded && maxScroll > 4;
+  const canUp = scrollable && vp.scrollTop > 4;
+  const canDown = scrollable && (maxScroll - vp.scrollTop) > 4;
+  vp.classList.toggle("can-scroll-up", canUp);
+  vp.classList.toggle("can-scroll-down", canDown);
+  if (ref.jumpBtn) {
+    const showJump = Boolean(ref.isRunning && ref.userScrolledThoughts && canDown);
+    ref.jumpBtn.classList.toggle("is-visible", showJump);
+  }
+  if (ref.scrollHint) {
+    ref.scrollHint.classList.toggle("hidden", !scrollable);
+  }
+  if (ref.footer) {
+    ref.footer.classList.toggle(
+      "hidden",
+      ref.scrollHint.classList.contains("hidden") &&
+      ref.rawBtn.classList.contains("hidden") &&
+      !ref.metaEl.textContent
+    );
+  }
+}
+
+function snapThoughtsBottomInstant(ref) {
+  const vp = ref.viewport;
+  if (!vp || ref.isExpanded || ref.userScrolledThoughts) return;
+  stopAutoFollow(ref);
+  const target = Math.max(0, vp.scrollHeight - vp.clientHeight);
+  ref.lastProgrammaticAt = performance.now();
+  vp.scrollTop = target;
+  ref.lastScrollTop = vp.scrollTop;
+  ref.lastMaxScroll = target;
+  if (target > 4) ref.hasSnappedInitial = true;
+  ref.lastFgEpoch = getForegroundEpoch();
+  syncViewportScrollState(ref);
+}
+
+function followThoughtsBottom(ref, fast = false) {
+  const vp = ref.viewport;
+  if (!vp || ref.isExpanded || ref.userScrolledThoughts) return;
+  if (!fast && (ref.pointerActive || Date.now() < ref.userHoldUntil)) return;
+  const curEpoch = getForegroundEpoch();
+  const curTarget = Math.max(0, vp.scrollHeight - vp.clientHeight);
+  const curDiff = curTarget - vp.scrollTop;
+  // 首次进场、切回前台、或者跨度过大时直接落到最新底部，绝不从第一条飞速滑到底
+  if (shouldReduceMotion() || !ref.hasSnappedInitial || ref.lastFgEpoch !== curEpoch || (!fast && curDiff > 220)) {
+    snapThoughtsBottomInstant(ref);
+    return;
+  }
+  if (fast) stopAutoFollow(ref);
+  if (ref.autoScrollRaf) return;
+  ref.autoScrolling = true;
+  const tick = () => {
+    ref.autoScrollRaf = 0;
+    if (ref.isExpanded || ref.userScrolledThoughts || (!fast && (ref.pointerActive || Date.now() < ref.userHoldUntil))) {
+      ref.autoScrolling = false;
+      syncViewportScrollState(ref);
+      return;
+    }
+    const target = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    const diff = target - vp.scrollTop;
+    if (diff <= 1.2) {
+      ref.lastProgrammaticAt = performance.now();
+      vp.scrollTop = target;
+      ref.lastScrollTop = vp.scrollTop;
+      ref.autoScrolling = false;
+      syncViewportScrollState(ref);
+      return;
+    }
+    // 温和匀速推进（不闪过眼），点击固定到底按钮时加速追底
+    const step = fast
+      ? Math.min(36, Math.max(4.5, diff * 0.28))
+      : Math.min(11, Math.max(1.2, diff * 0.14));
+    ref.lastProgrammaticAt = performance.now();
+    vp.scrollTop = Math.min(target, vp.scrollTop + step);
+    ref.lastScrollTop = vp.scrollTop;
+    syncViewportScrollState(ref);
+    ref.autoScrollRaf = requestAnimationFrame(tick);
+  };
+  ref.autoScrollRaf = requestAnimationFrame(tick);
+}
+
+function createProcessShowcaseRef(n, msg, segIdx) {
+  const card = el("div", "proc-card");
+
+  const header = el("div", "proc-header");
+  const statusLeft = el("div", "proc-status-left");
+  const dot = el("span", "proc-dot");
+  const actIcon = el("span", "proc-act-ico hidden");
+  const tickerWrap = el("div", "proc-ticker");
+  const statusText = el("span", "proc-status-text", "正在思考…");
+  tickerWrap.appendChild(statusText);
+  statusLeft.appendChild(dot);
+  statusLeft.appendChild(actIcon);
+  statusLeft.appendChild(tickerWrap);
+
+  const statusRight = el("div", "proc-status-right");
+  const durEl = el("span", "proc-dur tnum");
+  const toolsBtn = el("button", "proc-tools-btn hidden");
+  toolsBtn.type = "button";
+  toolsBtn.setAttribute("aria-expanded", "false");
+  const toolsBtnLbl = el("span", "proc-tools-lbl");
+  const toolsBtnChev = el("span", "proc-tools-chev");
+  toolsBtnChev.innerHTML = svgIcon("chev-down", 12);
+  toolsBtn.appendChild(toolsBtnLbl);
+  toolsBtn.appendChild(toolsBtnChev);
+  statusRight.appendChild(durEl);
+  statusRight.appendChild(toolsBtn);
+
+  header.appendChild(statusLeft);
+  header.appendChild(statusRight);
+  card.appendChild(header);
+
+  // Editorial thought stream showcase window (always scrollable)
+  const thoughtsWrap = el("div", "proc-thoughts-wrap hidden");
+  const stage = el("div", "proc-thoughts-stage");
+  const viewport = el("div", "proc-thoughts-viewport");
+  const thoughtsList = el("div", "proc-thoughts-list");
+  viewport.appendChild(thoughtsList);
+  const jumpBtn = el("button", "proc-jump-btn", "固定底部 ↓");
+  jumpBtn.type = "button";
+  stage.appendChild(viewport);
+  stage.appendChild(jumpBtn);
+  thoughtsWrap.appendChild(stage);
+
+  const footer = el("div", "proc-footer hidden");
+  const footerLeft = el("div", "proc-footer-left");
+  const scrollHint = el("span", "proc-scroll-hint hidden", "↕ 滑动查看");
+  const metaEl = el("span", "proc-tr-meta");
+  footerLeft.appendChild(scrollHint);
+  footerLeft.appendChild(metaEl);
+  const rawBtn = el("button", "proc-raw-btn hidden", "查看原文");
+  rawBtn.type = "button";
+  footer.appendChild(footerLeft);
+  footer.appendChild(rawBtn);
+  thoughtsWrap.appendChild(footer);
+  card.appendChild(thoughtsWrap);
+
+  // Collapsible vertical rail drawer for raw tool calls
+  const toolsDrawer = el("div", "proc-tools-drawer hidden");
+  const toolsList = el("div", "proc-tools-list");
+  toolsDrawer.appendChild(toolsList);
+  card.appendChild(toolsDrawer);
+
+  const ref = {
+    type: "process",
+    segIdx,
+    el: card,
+    header,
+    dot,
+    actIcon,
+    statusText,
+    durEl,
+    toolsBtn,
+    toolsBtnLbl,
+    thoughtsWrap,
+    viewport,
+    thoughtsList,
+    jumpBtn,
+    footer,
+    scrollHint,
+    metaEl,
+    rawBtn,
+    toolsDrawer,
+    toolsList,
+    stepRefs: new Map(), // part -> { el, dot, bodyEl, textEl, bgActionsEl, ... }
+    lockedThinks: new Set(), // 一旦上屏展示过的 think part 永久锁定，绝不回溯消失
+    skipDividers: [],
+    fullCardBtn: null,
+    lastTickerKey: "",
+    userScrolledThoughts: false,
+    pointerActive: false,
+    userHoldUntil: 0,
+    touchStartY: 0,
+    draggedUp: false,
+    lastScrollTop: 0,
+    lastProgrammaticAt: 0,
+    autoScrolling: false,
+    autoScrollRaf: 0,
+    overflowTimer: 0,
+    isRunning: false,
+    isLatestCard: false,
+    hasSnappedInitial: false,
+    lastFgEpoch: getForegroundEpoch(),
+    isExpanded: Boolean(settings.expandThinking),
+  };
+
+  const detachThoughtsFollow = () => {
+    ref.userScrolledThoughts = true;
+    stopAutoFollow(ref);
+    card.dataset.trVisible = "1";
+    syncViewportScrollState(ref);
+  };
+
+  viewport.addEventListener("touchstart", (e) => {
+    ref.pointerActive = true;
+    ref.draggedUp = false;
+    ref.touchStartY = e.touches?.[0]?.clientY ?? 0;
+    ref.userHoldUntil = Date.now() + 600;
+    stopAutoFollow(ref);
+    card.dataset.trVisible = "1";
+  }, { passive: true });
+
+  viewport.addEventListener("touchmove", (e) => {
+    const y = e.touches?.[0]?.clientY ?? 0;
+    ref.userHoldUntil = Date.now() + 600;
+    // 手指向下拖 = 向上翻看前文：超过 2px 立刻脱离自动跟随
+    if (ref.touchStartY && y - ref.touchStartY > 2) {
+      ref.draggedUp = true;
+      detachThoughtsFollow();
+    } else if (ref.touchStartY && ref.touchStartY - y > 4) {
+      ref.draggedUp = false;
+    }
+    ref.touchStartY = y;
+  }, { passive: true });
+
+  const endTouch = () => {
+    ref.pointerActive = false;
+    ref.touchStartY = 0;
+    const gap = Math.max(0, viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight);
+    if (!ref.draggedUp && gap <= 6) {
+      ref.userScrolledThoughts = false;
+      ref.userHoldUntil = 0;
+      syncViewportScrollState(ref);
+    } else {
+      ref.userHoldUntil = Date.now() + 450;
+    }
+  };
+  viewport.addEventListener("touchend", endTouch, { passive: true });
+  viewport.addEventListener("touchcancel", endTouch, { passive: true });
+
+  viewport.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") return;
+    ref.pointerActive = true;
+    ref.draggedUp = false;
+    ref.userHoldUntil = Date.now() + 600;
+    stopAutoFollow(ref);
+    card.dataset.trVisible = "1";
+  }, { passive: true });
+  const endPointer = (e) => {
+    if (e.pointerType === "touch") return;
+    ref.pointerActive = false;
+    const gap = Math.max(0, viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight);
+    if (!ref.draggedUp && gap <= 6) {
+      ref.userScrolledThoughts = false;
+      ref.userHoldUntil = 0;
+      syncViewportScrollState(ref);
+    }
+  };
+  viewport.addEventListener("pointerup", endPointer, { passive: true });
+  viewport.addEventListener("pointercancel", endPointer, { passive: true });
+
+  viewport.addEventListener("wheel", (e) => {
+    if (e.deltaY < 0) {
+      ref.draggedUp = true;
+      ref.userHoldUntil = Date.now() + 500;
+      detachThoughtsFollow();
+    } else if (e.deltaY > 0) {
+      const gap = Math.max(0, viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight);
+      if (gap <= 6) {
+        ref.draggedUp = false;
+        ref.userScrolledThoughts = false;
+        ref.userHoldUntil = 0;
+        syncViewportScrollState(ref);
+      }
+    }
+  }, { passive: true });
+
+  viewport.addEventListener("scroll", () => {
+    const curTop = viewport.scrollTop;
+    const gap = Math.max(0, viewport.scrollHeight - curTop - viewport.clientHeight);
+    const inProgrammatic = ref.autoScrolling || (performance.now() - ref.lastProgrammaticAt < 70);
+    // 只要检测到 scrollTop 往上减，不论任何情况立刻脱离自动滚动
+    if (curTop < ref.lastScrollTop - 1) {
+      ref.draggedUp = true;
+      ref.userScrolledThoughts = true;
+      stopAutoFollow(ref);
+    } else if (!inProgrammatic && curTop > ref.lastScrollTop + 1) {
+      ref.draggedUp = false;
+      if (!ref.pointerActive && gap <= 6) {
+        ref.userScrolledThoughts = false;
+        ref.userHoldUntil = 0;
+      } else if (gap > 14) {
+        ref.userScrolledThoughts = true;
+      }
+    } else if (!inProgrammatic && Math.abs(curTop - ref.lastScrollTop) > 1 && gap > 14) {
+      ref.userScrolledThoughts = true;
+    }
+    ref.lastScrollTop = curTop;
+    syncViewportScrollState(ref);
+  }, { passive: true });
+
+  jumpBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    ref.userScrolledThoughts = false;
+    ref.draggedUp = false;
+    ref.pointerActive = false;
+    ref.userHoldUntil = 0;
+    followThoughtsBottom(ref, true);
+  });
+
+  toolsBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const st = getProcState(msg, segIdx);
+    st.toolsOpen = !st.toolsOpen;
+    syncTimelineParts(n, msg, !msg.streaming);
+  });
+
+  header.addEventListener("click", () => {
+    if (toolsBtn.classList.contains("hidden")) return;
+    const st = getProcState(msg, segIdx);
+    st.toolsOpen = !st.toolsOpen;
+    syncTimelineParts(n, msg, !msg.streaming);
+  });
+
+  rawBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const st = getProcState(msg, segIdx);
+    st.showRaw = !st.showRaw;
+    syncTimelineParts(n, msg, !msg.streaming);
+  });
+
+  card._tick = () => {
+    const st = getProcState(msg, segIdx);
+    if (!st.endedAt) {
+      const sec = Math.max(0, Math.round((Date.now() - st.startedAt) / 1000));
+      if (sec >= 1) durEl.textContent = `${sec}s`;
+    }
+  };
+
+  return ref;
+}
+
+function scheduleOverflowCheck(ref) {
+  if (ref.overflowTimer) cancelAnimationFrame(ref.overflowTimer);
+  ref.overflowTimer = requestAnimationFrame(() => {
+    ref.overflowTimer = 0;
+    const curEpoch = getForegroundEpoch();
+    const vp = ref.viewport;
+    if (vp) {
+      const curMax = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      const prevMax = Number(ref.lastMaxScroll || 0);
+      const wasPinned = prevMax <= 4 || vp.scrollTop >= prevMax - 12 || ref.lastScrollTop >= prevMax - 12;
+      const needSnap =
+        !ref.hasSnappedInitial ||
+        ref.lastFgEpoch !== curEpoch ||
+        (!ref.isRunning && curMax > prevMax && wasPinned);
+      if (!ref.isExpanded && !ref.userScrolledThoughts && needSnap) {
+        if (curMax > 4) {
+          snapThoughtsBottomInstant(ref);
+          return;
+        }
+      }
+      ref.lastMaxScroll = curMax;
+    }
+    syncViewportScrollState(ref);
+  });
+}
+
+function renderProcessShowcase(n, msg, seg, ref, isActiveSeg, finalizeAll) {
+  const st = getProcState(msg, ref.segIdx);
+  const parts = ensureAssistantParts(msg);
+  const runningTools = [];
+  const finishedTools = [];
+  for (const t of seg.tools) {
+    if (!finalizeAll && normalizeToolStatus(t.status) === "running") runningTools.push(t);
+    else finishedTools.push(t);
+  }
+  const latestRunningTool = runningTools.length ? runningTools[runningTools.length - 1] : null;
+  const errCount = seg.tools.filter((t) => {
+    const ts = normalizeToolStatus(t.status);
+    return ts === "error" || ts === "cancelled";
+  }).length;
+
+  const isRunning = !finalizeAll && isActiveSeg && (Boolean(msg.streaming) || runningTools.length > 0);
+  const lastStateMsg = state.messages[state.messages.length - 1];
+  const isLatestCard = Boolean(isActiveSeg && lastStateMsg === msg);
+  if (!isRunning && !st.endedAt) st.endedAt = Date.now();
+  if (isRunning && st.endedAt) st.endedAt = 0;
+
+  const nonEmptyThinks = seg.thinkParts.filter(({ part }) => Boolean(normalizeThinkText(part.text || "")));
+  const hasThinks = nonEmptyThinks.length > 0;
+  const toolCount = seg.tools.length;
+
+  const expandedThoughts = Boolean(settings.expandThinking);
+  ref.isRunning = isRunning;
+  ref.isLatestCard = isLatestCard;
+  ref.isExpanded = expandedThoughts;
+
+  ref.el.classList.toggle("hidden", !hasThinks && toolCount === 0);
+  ref.el.classList.toggle("is-running", isRunning);
+  ref.el.classList.toggle("has-err", errCount > 0 && !isRunning);
+  ref.el.classList.toggle("has-tools", toolCount > 0);
+  ref.el.classList.toggle("is-tools-only", !hasThinks && toolCount > 0);
+  ref.el.classList.toggle("is-expanded", expandedThoughts);
+
+  // ---- 1. Top Live Action Ribbon ----
+  let tickerText = "";
+  let tickerTone = "";
+  let tickerIcon = "";
+  if (latestRunningTool) {
+    const verb = humanizeToolVerb(latestRunningTool.name || latestRunningTool.kind, latestRunningTool.kind);
+    const purpose = formatToolPurpose(latestRunningTool, msg, ref.el);
+    tickerText = purpose ? `正在${verb} · ${purpose}` : `正在${verb}…`;
+    tickerTone = toolKind(latestRunningTool.name || latestRunningTool.kind, latestRunningTool.kind);
+    tickerIcon = TOOL_ICONS[tickerTone] || "tool";
+  } else if (isRunning && seg.lastPartType === "think") {
+    tickerText = nonEmptyThinks.length > 1 ? `正在思考第 ${nonEmptyThinks.length} 段思路…` : "正在思考思路…";
+    tickerTone = "think";
+    tickerIcon = "brain";
+  } else if (isRunning && toolCount > 0) {
+    const lastTool = seg.tools[seg.tools.length - 1];
+    const verb = humanizeToolVerb(lastTool.name || lastTool.kind, lastTool.kind);
+    const purpose = formatToolPurpose(lastTool, msg, ref.el);
+    tickerText = purpose ? `刚完成${verb} · ${purpose}` : `已完成 ${finishedTools.length} 步操作，继续推进…`;
+    tickerTone = toolKind(lastTool.name || lastTool.kind, lastTool.kind);
+    tickerIcon = TOOL_ICONS[tickerTone] || "tool";
+  } else {
+    if (hasThinks && toolCount > 0) {
+      tickerText = `思考 ${nonEmptyThinks.length} 段 · ${toolCount} 步操作` + (errCount > 0 ? `（${errCount} 异常）` : "");
+    } else if (hasThinks) {
+      tickerText = nonEmptyThinks.length > 1 ? `思考过程 · ${nonEmptyThinks.length} 段` : "思考过程";
+    } else {
+      tickerText = `已完成 ${toolCount} 步操作` + (errCount > 0 ? `（${errCount} 异常）` : "");
+    }
+    tickerTone = errCount > 0 ? "err" : (hasThinks ? "think" : "done");
+    tickerIcon = errCount > 0 ? "alert" : (hasThinks ? "brain" : "check");
+  }
+
+  const nextTickerKey = `${tickerTone}:${tickerText}`;
+  if (ref.lastTickerKey !== nextTickerKey) {
+    ref.statusText.textContent = tickerText;
+    if (ref.lastTickerKey && isRunning && !shouldReduceMotion()) {
+      ref.statusText.classList.remove("is-swap");
+      void ref.statusText.offsetWidth;
+      ref.statusText.classList.add("is-swap");
+    }
+    ref.lastTickerKey = nextTickerKey;
+  }
+  ref.el.setAttribute("data-tone", tickerTone);
+  if (tickerIcon) {
+    ref.actIcon.innerHTML = svgIcon(tickerIcon, 13);
+    ref.actIcon.classList.remove("hidden");
+  } else {
+    ref.actIcon.classList.add("hidden");
+  }
+
+  // Duration label
+  if (isRunning) {
+    const sec = Math.max(0, Math.round((Date.now() - st.startedAt) / 1000));
+    ref.durEl.textContent = sec >= 1 ? `${sec}s` : "";
+  } else if (st.endedAt && st.endedAt > st.startedAt + 400 && !state.replaying) {
+    ref.durEl.textContent = fmtDuration(st.endedAt - st.startedAt);
+  } else {
+    ref.durEl.textContent = "";
+  }
+
+  // Tools toggle pill
+  if (toolCount > 0) {
+    ref.toolsBtn.classList.remove("hidden");
+    ref.toolsBtn.classList.toggle("is-open", st.toolsOpen);
+    ref.toolsBtn.setAttribute("aria-expanded", st.toolsOpen ? "true" : "false");
+    ref.toolsBtnLbl.textContent = runningTools.length > 0
+      ? `第 ${toolCount} 步`
+      : `${toolCount} 步操作`;
+  } else {
+    ref.toolsBtn.classList.add("hidden");
+  }
+
+  // ---- 2. Editorial Thought Showcase Window ----
+  ref.thoughtsWrap.classList.toggle("hidden", !hasThinks);
+  if (hasThinks) {
+    const selection = selectGroupReasoningSteps(nonEmptyThinks, {
+      showAll: expandedThoughts || Boolean(st.expandAllSteps) || Boolean(st.showRaw),
+      busy: isRunning,
+      lockedSet: ref.lockedThinks,
+      getKey: (x) => x.part,
+    });
+    const keptEntries = selection.entries;
+    const keptSteps = keptEntries.filter((e) => e.kind === "step");
+    ref.thoughtsList.classList.toggle("is-multi", keptSteps.length > 1 || selection.skippedCount > 0);
+
+    let anyZh = false;
+    let anyNeedsTranslate = false;
+    let anyStreamingZh = false;
+    let anyPending = false;
+    let anySampled = selection.skippedCount > 0;
+    let anyBgSkipped = false;
+    let totalZhLatency = 0;
+    let allCached = true;
+    let zhCount = 0;
+    let textGrew = false;
+
+    const allowAutoHistory = expandedThoughts || shouldAutoTranslateNow(msg, ref.el);
+    if (!allowAutoHistory && isPageVisible() && !isRunning) {
+      observeLazyTranslate(ref.el, () => {
+        ref.el.dataset.trVisible = "1";
+        syncTimelineParts(n, msg, !msg.streaming);
+      });
+    }
+
+    const desiredNodes = [];
+    const lastThinkIndex = nonEmptyThinks.length - 1;
+    let skipPoolIdx = 0;
+
+    for (const entry of keptEntries) {
+      if (entry.kind === "skip") {
+        let div = ref.skipDividers[skipPoolIdx];
+        if (!div) {
+          div = el("div", "proc-step-skip-divider");
+          const lbl = document.createElement("span");
+          div.appendChild(lbl);
+          ref.skipDividers[skipPoolIdx] = div;
+        }
+        skipPoolIdx += 1;
+        const txt = entry.trailing && isRunning
+          ? `已隔步略过 ${entry.count} 步思考 · 正在推进…`
+          : `已隔步略过 ${entry.count} 步思考`;
+        if (div.firstChild && div.firstChild.textContent !== txt) {
+          div.firstChild.textContent = txt;
+        }
+        desiredNodes.push(div);
+        continue;
+      }
+
+      const { part, partIdx } = entry.item;
+      const isLatestThink = entry.index === lastThinkIndex;
+      const isActiveStep = !finalizeAll && Boolean(msg.streaming) && partIdx === parts.length - 1;
+      const tt = part.text || "";
+      const norm = normalizeThinkText(tt);
+      const needsTr = needsThinkTranslation(norm);
+      if (needsTr) anyNeedsTranslate = true;
+      const wantTranslate = settings.translateThinking !== false && !isTranslateBackendUnavailable() && needsTr;
+      const key = wantTranslate ? computeTranslateKey("think", norm) : "";
+      part.zhKey = key;
+
+      let stepRef = ref.stepRefs.get(part);
+      if (!stepRef) {
+        const stepEl = el("div", "proc-thought-step");
+        const stepRail = el("div", "proc-step-rail");
+        const stepDot = el("span", "proc-step-dot");
+        stepRail.appendChild(stepDot);
+        const stepBody = el("div", "proc-step-body");
+        const stepText = el("div", "proc-step-text");
+        const bgActions = el("div", "proc-bg-actions hidden");
+        const btnConclusion = el("button", "proc-full-tr-btn", "翻译最新结论");
+        btnConclusion.type = "button";
+        const btnFullStep = el("button", "proc-full-tr-btn", "补齐 100% 完整译文");
+        btnFullStep.type = "button";
+        bgActions.appendChild(btnConclusion);
+        bgActions.appendChild(btnFullStep);
+        stepBody.appendChild(stepText);
+        stepBody.appendChild(bgActions);
+        stepEl.appendChild(stepRail);
+        stepEl.appendChild(stepBody);
+
+        const triggerSync = () => syncTimelineParts(n, msg, !msg.streaming);
+        btnConclusion.addEventListener("click", (e) => {
+          e.stopPropagation();
+          requestLatestSliceTranslation(part, triggerSync);
+          triggerSync();
+        });
+        btnFullStep.addEventListener("click", (e) => {
+          e.stopPropagation();
+          requestFullThinkTranslation(part, triggerSync);
+          triggerSync();
+        });
+
+        stepRef = {
+          el: stepEl,
+          dot: stepDot,
+          bodyEl: stepBody,
+          textEl: stepText,
+          bgActionsEl: bgActions,
+          btnConclusion,
+          btnFullStep,
+          textNode: null,
+          renderedMode: "",
+          renderedZh: "",
+          renderedLen: 0,
+        };
+        ref.stepRefs.set(part, stepRef);
+      }
+      desiredNodes.push(stepRef.el);
+
+      if (wantTranslate && key && !part.zhText) {
+        const cached = getCachedTranslation(key);
+        if (cached && (cached.translation || cached.summary)) {
+          part.zhText = cached.translation || cached.summary;
+          part.zhSummary = firstCleanLine(part.zhText, 72);
+          part.zhLatencyMs = cached.latencyMs || 0;
+          part.zhCached = Boolean(cached.cached);
+        }
+      }
+
+      syncThinkPartShowcase(part, tt, {
+        isActiveStep,
+        isTurnRunning: isRunning,
+        isLatestThink,
+        isCheckpoint: entry.isCheckpoint,
+        compact: nonEmptyThinks.length >= 3 && !st.expandAllSteps && !st.showRaw,
+        forceFull: Boolean(st.forceFullAll),
+        showRaw: Boolean(st.showRaw),
+        allowHistoryAuto: allowAutoHistory,
+        onUpdate: () => syncTimelineParts(n, msg, !msg.streaming),
+      });
+
+      const ui = getThinkUiState(part);
+      const effectiveWantTranslate = wantTranslate || Boolean(settings.translateThinking !== false && !isTranslateBackendUnavailable() && ui.isTranslateMode);
+      if (effectiveWantTranslate) anyNeedsTranslate = true;
+      const bodyZh = st.showRaw ? "" : ui.text;
+      const streamingZh = Boolean(effectiveWantTranslate && ui.streamingZh);
+      const pendingFinal = Boolean(effectiveWantTranslate && ui.pending && !streamingZh && !bodyZh);
+      const isBgSkipped = Boolean(effectiveWantTranslate && !st.showRaw && ui.bgSkipped && !streamingZh);
+
+      if (ui.isSampled) anySampled = true;
+      if (isBgSkipped) anyBgSkipped = true;
+      if (bodyZh && effectiveWantTranslate) {
+        anyZh = true;
+        zhCount++;
+        if (ui.latencyMs) totalZhLatency += ui.latencyMs;
+        if (!ui.cached) allCached = false;
+      }
+      if (streamingZh || (isActiveStep && effectiveWantTranslate && !bodyZh && !isBgSkipped)) anyStreamingZh = true;
+      if (pendingFinal) anyPending = true;
+
+      const showingZh = Boolean(bodyZh && !st.showRaw);
+      const waitingPlaceholder = Boolean(effectiveWantTranslate && !st.showRaw && !bodyZh && !isBgSkipped && (isActiveStep || streamingZh || pendingFinal));
+
+      stepRef.el.classList.toggle("is-active", isActiveStep || streamingZh);
+      stepRef.textEl.classList.toggle("is-zh-streaming", Boolean((showingZh && streamingZh) || (waitingPlaceholder && isActiveStep)));
+      stepRef.textEl.classList.toggle("is-placeholder", waitingPlaceholder || (isBgSkipped && !showingZh));
+
+      if (showingZh) {
+        const displayZh = (isBgSkipped && ui.bgPartial && !/已停止续翻/.test(bodyZh))
+          ? `${bodyZh}\n\n··· 切到后台后已停止续翻 ···`
+          : bodyZh;
+        if (stepRef.renderedMode !== "zh" || stepRef.renderedZh !== displayZh) {
+          renderThoughtRichText(stepRef.textEl, displayZh);
+          stepRef.textNode = null;
+          stepRef.renderedMode = "zh";
+          stepRef.renderedZh = displayZh;
+          stepRef.renderedLen = 0;
+          textGrew = true;
+        }
+      } else if (isBgSkipped) {
+        const bgMsg = "后台运行期间已完成此步思考（切到后台时已暂停翻译）";
+        if (stepRef.renderedMode !== "bg" || stepRef.renderedZh !== bgMsg) {
+          stepRef.textEl.textContent = bgMsg;
+          stepRef.textNode = stepRef.textEl.firstChild;
+          stepRef.renderedMode = "bg";
+          stepRef.renderedZh = bgMsg;
+          stepRef.renderedLen = 0;
+        }
+      } else if (waitingPlaceholder) {
+        const waitTxt = isActiveStep ? "正在同步中文思路…" : "正在翻译思考过程…";
+        if (stepRef.renderedMode !== "wait" || stepRef.renderedZh !== waitTxt) {
+          stepRef.textEl.textContent = waitTxt;
+          stepRef.textNode = stepRef.textEl.firstChild;
+          stepRef.renderedMode = "wait";
+          stepRef.renderedZh = waitTxt;
+          stepRef.renderedLen = 0;
+        }
+      } else {
+        const rawDisplay = norm || tt;
+        if (stepRef.renderedMode !== "raw" || !stepRef.textNode || stepRef.renderedLen > rawDisplay.length) {
+          stepRef.textEl.textContent = rawDisplay;
+          stepRef.textNode = stepRef.textEl.firstChild;
+          stepRef.renderedLen = rawDisplay.length;
+          stepRef.renderedMode = "raw";
+          stepRef.renderedZh = "";
+          textGrew = true;
+        } else if (stepRef.renderedLen < rawDisplay.length) {
+          stepRef.textNode.appendData(rawDisplay.slice(stepRef.renderedLen));
+          stepRef.renderedLen = rawDisplay.length;
+          textGrew = true;
+        }
+      }
+
+      if (isBgSkipped) {
+        stepRef.bgActionsEl.classList.remove("hidden");
+        stepRef.btnConclusion.classList.toggle("hidden", Boolean(ui.bgPartial));
+      } else {
+        stepRef.bgActionsEl.classList.add("hidden");
+      }
+    }
+
+    const showCardFullBtn = Boolean(
+      !st.showRaw && !st.forceFullAll && !isRunning && !anyStreamingZh && !anyPending && (selection.skippedCount > 0 || (anySampled && !anyBgSkipped))
+    );
+    if (showCardFullBtn) {
+      if (!ref.fullCardBtn) {
+        ref.fullCardBtn = el("button", "proc-full-tr-btn");
+        ref.fullCardBtn.type = "button";
+        ref.fullCardBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const curSt = getProcState(msg, ref.segIdx);
+          curSt.expandAllSteps = true;
+          curSt.forceFullAll = true;
+          syncTimelineParts(n, msg, !msg.streaming);
+        });
+      }
+      ref.fullCardBtn.textContent = selection.skippedCount > 0
+        ? (anyNeedsTranslate
+            ? `当前为隔步抽样（${keptSteps.length}/${nonEmptyThinks.length} 步） · 点击补齐 100% 完整译文`
+            : `当前为隔步抽样（${keptSteps.length}/${nonEmptyThinks.length} 步） · 点击展开 100% 完整思考`)
+        : (anyNeedsTranslate ? "当前为隔段抽样思路 · 点击补齐 100% 完整译文" : "当前为隔段抽样思路 · 点击展开 100% 完整思考");
+      desiredNodes.push(ref.fullCardBtn);
+    }
+
+    const curChildren = ref.thoughtsList.children;
+    let sameChildren = curChildren.length === desiredNodes.length;
+    if (sameChildren) {
+      for (let i = 0; i < desiredNodes.length; i++) {
+        if (curChildren[i] !== desiredNodes[i]) {
+          sameChildren = false;
+          break;
+        }
+      }
+    }
+    if (!sameChildren) {
+      ref.thoughtsList.replaceChildren(...desiredNodes);
+    }
+
+    // Auto-scroll showcase window smoothly like a teleprompter while streaming unless user scrolled up
+    if (textGrew && isRunning && !expandedThoughts && !ref.userScrolledThoughts) {
+      followThoughtsBottom(ref);
+    }
+
+    // Footer status + raw toggle
+    if (anyZh || anyNeedsTranslate || anySampled || st.showRaw) {
+      ref.rawBtn.classList.remove("hidden");
+      ref.rawBtn.textContent = st.showRaw ? (anyNeedsTranslate ? "查看中文" : "查看抽样") : (anyNeedsTranslate ? "查看原文" : "查看完整");
+    } else {
+      ref.rawBtn.classList.add("hidden");
+    }
+
+    let metaTxt = "";
+    if (st.showRaw) {
+      metaTxt = anyNeedsTranslate ? "英文原文" : "完整思考";
+    } else if (anyStreamingZh) {
+      metaTxt = "隔段抽样同步中";
+    } else if (anyPending) {
+      metaTxt = "正在翻译思考过程…";
+    } else if (anyBgSkipped) {
+      metaTxt = "切后台期间已暂停翻译";
+    } else if (anySampled) {
+      metaTxt = selection.skippedCount > 0
+        ? `隔步抽样 ${keptSteps.length}/${nonEmptyThinks.length} 步`
+        : "隔段抽样思路";
+    } else if (anyZh) {
+      if (allCached && zhCount > 0) metaTxt = "中文译文 · 缓存";
+      else if (totalZhLatency > 0) metaTxt = `中文译文 · ${(totalZhLatency / 1000).toFixed(1)}s`;
+      else metaTxt = "中文译文";
+    }
+    ref.metaEl.textContent = metaTxt;
+    scheduleOverflowCheck(ref);
+  }
+
+  // ---- 3. Collapsible Tool Drawer ----
+  ref.toolsDrawer.classList.toggle("hidden", !st.toolsOpen || toolCount === 0);
+  if (st.toolsOpen && toolCount > 0) {
+    for (const t of seg.tools) {
+      toolCard(n, t, ref.toolsList, t === latestRunningTool);
+    }
+  }
+}
+
+export function refreshTimelineTranslations() {
+  for (const n of nodes.values()) {
+    const msg = n?.msg;
+    if (!msg || msg.role !== "assistant") continue;
+    syncTimelineParts(n, msg, !msg.streaming);
+  }
+}
+
+onTranslationsUpdated((updatedKeys) => {
+  for (const n of nodes.values()) {
+    const msg = n?.msg;
+    if (!msg || msg.role !== "assistant") continue;
+    const parts = ensureAssistantParts(msg);
+    let touched = false;
+    for (const part of parts) {
+      if (part.type === "think" && part.zhKey && updatedKeys.has(part.zhKey)) {
+        touched = true;
+        break;
+      }
+      if (part.type === "tools" && Array.isArray(part.tools)) {
+        if (part.tools.some((t) => t._zhPurposeKey && updatedKeys.has(t._zhPurposeKey))) {
+          touched = true;
+          break;
+        }
+      }
+    }
+    if (touched) syncTimelineParts(n, msg, !msg.streaming);
+  }
+});
+
 export function syncTimelineParts(n, msg, finalizeAll) {
   if (!n || !n.timelineEl) return;
   const parts = ensureAssistantParts(msg);
-  if (!n.partRefs) n.partRefs = [];
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    let ref = n.partRefs[i];
-    if (!ref || ref.type !== part.type) {
-      ref = { type: part.type, renderedLen: 0, finalized: false };
-      if (part.type === "think") {
-        const think = el("div", "thinking-wrap hidden");
-        if (settings.expandThinking) think.classList.add("is-open");
-        const row = el("button", "thinking-row");
-        row.type = "button";
-        row.setAttribute("aria-expanded", think.classList.contains("is-open") ? "true" : "false");
-        const icoEl = el("span", "think-ico");
-        icoEl.innerHTML = svgIcon("brain", 14);
-        const label = el("span", "think-label", "思考中");
-        const dot = el("span", "think-dot");
-        const preview = el("span", "think-preview");
-        const dur = el("span", "think-dur tnum");
-        const chev = el("span", "think-chev");
-        chev.innerHTML = svgIcon("chev-down", 12);
-        row.appendChild(icoEl); row.appendChild(label); row.appendChild(dot);
-        row.appendChild(preview); row.appendChild(dur); row.appendChild(chev);
-        const tbody = el("div", "think-body");
-        think.appendChild(row);
-        think.appendChild(tbody);
-        row.addEventListener("click", () => {
-          const open = !think.classList.contains("is-open");
-          think.classList.toggle("is-open", open);
-          row.setAttribute("aria-expanded", open ? "true" : "false");
-        });
-        n.timelineEl.appendChild(think);
-        ref.el = think;
-        ref.row = row;
-        ref.label = label;
-        ref.preview = preview;
-        ref.dur = dur;
-        ref.body = tbody;
-      } else if (part.type === "tools") {
-        const toolsBox = el("div", "tools");
-        const pill = el("button", "tools-group-pill hidden");
-        pill.type = "button";
-        pill.setAttribute("aria-expanded", "false");
-        const pillIco = el("span", "tools-group-ico");
-        const pillLabel = el("span", "tools-group-label");
-        const pillHint = el("span", "tools-group-hint");
-        const pillChev = el("span", "tools-group-chev");
-        pillChev.innerHTML = svgIcon("chev-down", 12);
-        pill.appendChild(pillIco);
-        pill.appendChild(pillLabel);
-        pill.appendChild(pillHint);
-        pill.appendChild(pillChev);
-        const groupBody = el("div", "tools-group-body hidden");
-        const activeSlot = el("div", "tools-active-slot");
-        toolsBox.appendChild(pill);
-        toolsBox.appendChild(groupBody);
-        toolsBox.appendChild(activeSlot);
-        pill.addEventListener("click", () => {
-          part.groupOpen = !part.groupOpen;
-          renderToolsPart(n, part, ref, !msg.streaming);
-        });
-        n.timelineEl.appendChild(toolsBox);
-        ref.el = toolsBox;
-        ref.groupPill = pill;
-        ref.groupPillIco = pillIco;
-        ref.groupPillLabel = pillLabel;
-        ref.groupPillHint = pillHint;
-        ref.groupBody = groupBody;
-        ref.activeSlot = activeSlot;
+  const segs = groupTimelineSegments(parts);
+  if (!n.segRefs) n.segRefs = [];
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    let ref = n.segRefs[i];
+    if (!ref || ref.type !== seg.type) {
+      if (ref?.el) ref.el.remove();
+      if (seg.type === "process") {
+        ref = createProcessShowcaseRef(n, msg, i);
+        n.timelineEl.appendChild(ref.el);
       } else {
+        ref = { type: "text", renderedLen: 0, finalized: false };
         const bubbleA = el("div", "bubble bubble-ai is-empty");
         const content = el("div", "content");
         const partFoot = el("div", "part-actions hidden");
         const partCopy = el("button", "part-copy-btn");
         partCopy.type = "button";
         partCopy.innerHTML = svgIcon("copy", 12) + '<span class="lbl">复制此段</span>';
-        partCopy.addEventListener("click", () => copyText(part.text || "", partCopy));
+        partCopy.addEventListener("click", () => copyText(seg.part.text || "", partCopy));
         partFoot.appendChild(partCopy);
         bubbleA.appendChild(content);
         bubbleA.appendChild(partFoot);
@@ -682,37 +1565,18 @@ export function syncTimelineParts(n, msg, finalizeAll) {
         ref.contentEl = content;
         ref.partFoot = partFoot;
       }
-      n.partRefs[i] = ref;
+      n.segRefs[i] = ref;
     }
 
-    if (part.type === "think") {
-      const tt = part.text || "";
-      const isActiveThink = !finalizeAll && !!msg.streaming && i === parts.length - 1;
-      ref.el.classList.toggle("hidden", !tt.trim());
-      ref.el.classList.toggle("is-running", isActiveThink);
-      if (part.thinkStartedAt == null) part.thinkStartedAt = Date.now();
-      if (ref.wasActive && !isActiveThink && part.thinkDurationMs == null) {
-        part.thinkDurationMs = Date.now() - part.thinkStartedAt;
-      }
-      ref.wasActive = isActiveThink;
-      ref.label.textContent = isActiveThink ? "思考中" : "已思考";
-      ref.preview.textContent = extractLiveThinkLine(tt, isActiveThink);
-      ref.dur.textContent = !isActiveThink && part.thinkDurationMs != null ? fmtDuration(part.thinkDurationMs) : "";
-      if (!ref.textNode) {
-        ref.body.textContent = tt;
-        ref.textNode = ref.body.firstChild;
-        ref.renderedLen = tt.length;
-      } else if (ref.renderedLen < tt.length) {
-        ref.textNode.appendData(tt.slice(ref.renderedLen));
-        ref.renderedLen = tt.length;
-      }
-    } else if (part.type === "tools") {
-      renderToolsPart(n, part, ref, finalizeAll);
+    if (seg.type === "process") {
+      const isActiveSeg = !finalizeAll && Boolean(msg.streaming) && i === segs.length - 1;
+      renderProcessShowcase(n, msg, seg, ref, isActiveSeg, finalizeAll);
     } else {
+      const part = seg.part;
       const full = part.text || "";
       const hasPartText = !!full.trim();
       ref.el.classList.toggle("is-empty", !hasPartText);
-      const isStreamingTail = !finalizeAll && !!msg.streaming && i === parts.length - 1;
+      const isStreamingTail = !finalizeAll && !!msg.streaming && seg.partIdx === parts.length - 1;
       if (isStreamingTail) {
         ref.finalized = false;
         ref.contentEl.classList.add("streaming");
@@ -737,7 +1601,11 @@ export function syncTimelineParts(n, msg, finalizeAll) {
       }
     }
   }
-  const textRefs = (n.partRefs || []).filter((r, idx) => r && r.type === "text" && parts[idx] && String(parts[idx].text || "").trim());
+  while (n.segRefs.length > segs.length) {
+    const extra = n.segRefs.pop();
+    if (extra?.el) extra.el.remove();
+  }
+  const textRefs = n.segRefs.filter((r, idx) => r && r.type === "text" && segs[idx]?.part && String(segs[idx].part.text || "").trim());
   const showPerPartCopy = textRefs.length > 1 && !msg.streaming;
   textRefs.forEach((r) => {
     if (r.partFoot) r.partFoot.classList.toggle("hidden", !showPerPartCopy);
@@ -981,7 +1849,7 @@ export function flushStream() {
     const msg = msgById[id];
     const n = nodes.get(id);
     if (!msg || !n) continue;
-    syncTimelineParts(n, msg, false);
+    syncTimelineParts(n, msg, !msg.streaming);
     syncAssistantVisibility(n, msg);
   }
   maybeFollow();
@@ -990,6 +1858,7 @@ export function flushStream() {
 export function finalizeAssistantMessage(msg) {
   if (!msg) return;
   msg.streaming = false;
+  delete streamDirty[msg.id];
   const n = nodes.get(msg.id);
   if (!n) return;
   syncTimelineParts(n, msg, true);
@@ -1004,6 +1873,22 @@ export function renderAll() {
   state.messages.forEach((m) => ensureNode(m, false));
   const showLoading = Boolean(state.loadingSession) && state.messages.length === 0;
   if ($("sessionLoading")) $("sessionLoading").classList.toggle("hidden", !showLoading);
+  const loadingText = $("sessionLoadingText");
+  if (showLoading) {
+    if (!loadingHintTimer) {
+      if (loadingText) loadingText.textContent = "正在加载历史会话…";
+      loadingHintTimer = setTimeout(() => {
+        loadingHintTimer = 0;
+        if (loadingText && state.loadingSession) {
+          loadingText.textContent = "会话较大，正在恢复历史…（可取消并新建）";
+        }
+      }, 8000);
+    }
+  } else if (loadingHintTimer) {
+    clearTimeout(loadingHintTimer);
+    loadingHintTimer = 0;
+    if (loadingText) loadingText.textContent = "正在加载历史会话…";
+  }
   $("empty").classList.toggle("hidden", showLoading || state.messages.length > 0);
   document.body.classList.toggle("is-empty-chat", state.messages.length === 0 && !state.loadingSession);
   hooks.onRefreshHeader();
@@ -1021,15 +1906,27 @@ export function syncTyping() {
   hooks.onRefreshHeader();
 }
 
-// ---------- In-App Permission Card ----------
-export function showPermissionCard(params, onDecide) {
+// ---------- In-App Permission Card (queued, never drops concurrent requests) ----------
+const permissionQueue = [];
+let activePermission = null;
+
+function renderNextPermissionCard() {
   const bar = $("approvalBar");
   if (!bar) return;
+  if (activePermission) return;
+  const next = permissionQueue.shift();
+  if (!next) {
+    bar.classList.add("hidden");
+    return;
+  }
+  activePermission = next;
+  const { params, onDecide } = next;
   bar.innerHTML = "";
   const head = el("div", "approval-head");
   head.innerHTML = svgIcon("alert", 15);
   const tc = params?.toolCall || {};
-  head.appendChild(el("span", null, "请求执行工具：" + (tc.name || tc.kind || "工具")));
+  const qBadge = permissionQueue.length > 0 ? `（另有 ${permissionQueue.length} 项待审批）` : "";
+  head.appendChild(el("span", null, "请求执行工具：" + (tc.name || tc.kind || "工具") + qBadge));
   bar.appendChild(head);
 
   const detail = JSON.stringify(tc.rawInput || tc.args || tc, null, 2).slice(0, 600);
@@ -1041,28 +1938,50 @@ export function showPermissionCard(params, onDecide) {
   const allowAlways = opts.find((o) => o.kind === "allow_always");
   const reject = opts.find((o) => String(o.kind || "").includes("reject"));
 
+  const decide = (optionId) => {
+    activePermission = null;
+    bar.classList.add("hidden");
+    try { onDecide(optionId); } catch {}
+    renderNextPermissionCard();
+  };
+
   if (reject) {
     const b = el("button", "abtn danger", "拒绝");
     b.type = "button";
-    b.addEventListener("click", () => { bar.classList.add("hidden"); onDecide(reject.optionId); });
+    b.addEventListener("click", () => decide(reject.optionId));
     row.appendChild(b);
   }
   if (allowAlways) {
     const b = el("button", "abtn", "始终允许");
     b.type = "button";
-    b.addEventListener("click", () => { bar.classList.add("hidden"); onDecide(allowAlways.optionId); });
+    b.addEventListener("click", () => decide(allowAlways.optionId));
     row.appendChild(b);
   }
   if (allowOnce || opts[0]) {
     const opt = allowOnce || opts[0];
     const b = el("button", "abtn primary", "允许本次");
     b.type = "button";
-    b.addEventListener("click", () => { bar.classList.add("hidden"); onDecide(opt.optionId); });
+    b.addEventListener("click", () => decide(opt.optionId));
     row.appendChild(b);
   }
   bar.appendChild(row);
   bar.classList.remove("hidden");
   forceFollow();
+}
+
+export function showPermissionCard(params, onDecide) {
+  permissionQueue.push({ params, onDecide });
+  renderNextPermissionCard();
+}
+
+export function clearPermissionCards() {
+  permissionQueue.length = 0;
+  activePermission = null;
+  const bar = $("approvalBar");
+  if (bar) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+  }
 }
 
 // ---------- Attachments ----------
@@ -1219,7 +2138,10 @@ export function exportCurrentChatMarkdown() {
     lines.push("## " + (m.role === "user" ? "用户" : (m.modelName || "Antigravity")));
     if (m.role === "assistant" && Array.isArray(m.parts) && m.parts.length) {
       m.parts.forEach((p) => {
-        if (p.type === "think" && p.text) lines.push("", "<details><summary>思考过程</summary>", "", p.text, "", "</details>");
+        if (p.type === "think" && p.text) {
+          const title = p.zhSummary ? `思考过程：${p.zhSummary}` : "思考过程";
+          lines.push("", `<details><summary>${title}</summary>`, "", p.zhText || p.text, "", "</details>");
+        }
         else if (p.type === "text" && p.text) lines.push("", p.text);
         else if (p.type === "tools" && p.tools?.length) {
           lines.push("", "**工具调用：**");

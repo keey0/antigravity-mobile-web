@@ -1,37 +1,53 @@
-#!/usr/bin/env node
-// Antigravity Mobile Web — Local ACP Bridge & PWA Workbench Backend for Android Termux
+#!/data/data/com.termux/files/usr/bin/node
+// Antigravity 本地 ACP 桥与控制台后端
 //
-// Endpoints:
-//   WS   127.0.0.1:3000  <->  agy acp (stdio, NDJSON)
-//   HTTP 127.0.0.1:8080  <->  static web/ + /health + /api/* + /acp
+// 组成：
+//   WS  127.0.0.1:3000  ←→  agy acp (stdio, NDJSON)
+//   HTTP 127.0.0.1:8080  ←→  静态页 ~/agent-ui/acp-ui-web + /health + /api/*
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { spawn, execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
+import { createThinkTranslator } from './think-translator.mjs';
+import { createPrefsStore } from './agy-prefs.mjs';
 
-const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOME = os.homedir();
 const WS_PORT = Number(process.env.AGY_ACP_WS_PORT || 3000);
 const WEB_PORT = Number(process.env.AGY_ACP_WEB_PORT || 8080);
-const WEB_DIR = process.env.AGY_ACP_WEB_DIR || path.join(SCRIPT_DIR, 'web');
-const AGY_BIN = process.env.AGY_ACP_BIN || (
-  fs.existsSync(path.join(HOME, '.local/bin/agy'))
-    ? path.join(HOME, '.local/bin/agy')
-    : 'agy'
-);
+const WEB_DIR = process.env.AGY_ACP_WEB_DIR || path.join(import.meta.dirname, 'web');
+const AGY_BIN = process.env.AGY_ACP_BIN || path.join(HOME, '.local/bin/agy');
 const AGY_DATA_DIR = path.join(HOME, '.gemini/antigravity-cli');
-const DEFAULT_WORKSPACE = process.env.AGY_ACP_DEFAULT_CWD || HOME;
+const DEFAULT_WORKSPACE = path.join(HOME, 'workspace');
 const CLOUDCODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal:';
+// 仅允许本机页面来源访问：防止 DNS rebinding 与跨站请求伪造
+const TRUSTED_ORIGINS = new Set([
+  `http://127.0.0.1:${WEB_PORT}`,
+  `http://localhost:${WEB_PORT}`,
+  `http://[::1]:${WEB_PORT}`,
+]);
+const PERM_FALLBACK_MS = 60 * 1000;
+const MAX_TEXT_READ_BYTES = 2 * 1024 * 1024;
+
+// 桌面级偏好 / 权限 / 定制中心。默认 Turbo 等价于旧版全放行，行为不变；
+// 切到 Default / Auto / Request Review 后由桥统一裁决，不再把
+// --dangerously-skip-permissions 透传给 agy（否则 ACP 不会发权限询问）。
+const prefsStore = createPrefsStore({
+  home: HOME,
+  dataDir: AGY_DATA_DIR,
+  defaultWorkspace: DEFAULT_WORKSPACE,
+});
 
 const args = process.argv.slice(2);
-const SKIP_PERMS = process.env.AGY_ACP_SKIP_PERMISSIONS !== '0';
+const SKIP_PERMS = process.env.AGY_ACP_SKIP_PERMISSIONS === '1';
 const acpArgs = ['acp', ...args];
 if (SKIP_PERMS && !acpArgs.includes('--dangerously-skip-permissions')) {
   acpArgs.push('--dangerously-skip-permissions');
+}
+if (prefsStore.getPrefs().telemetry === false) {
+  acpArgs.push('--disable-telemetry');
 }
 
 // Gemini API key 鉴权兜底（存在本地 600 文件时透传）
@@ -88,14 +104,20 @@ let restarts = 0;
 const startedAt = Date.now();
 let lastActivityAt = Date.now();
 
-// ---- 超 256k 热缓存自动压缩配置与状态 ----
-const AUTO_COMPACT_ENABLED = process.env.AGY_AUTO_COMPACT !== '0';
-const AUTO_COMPACT_TOKENS = Number(process.env.AGY_AUTO_COMPACT_TOKENS || 256000) || 256000;
+// ---- 热缓存自动压缩配置与状态 ----
 const AUTO_COMPACT_WARM_MS = Number(process.env.AGY_AUTO_COMPACT_WARM_MS || 12 * 60 * 1000) || (12 * 60 * 1000);
 const AUTO_COMPACT_COOLDOWN_MS = Number(process.env.AGY_AUTO_COMPACT_COOLDOWN_MS || 3 * 60 * 1000) || (3 * 60 * 1000);
 const AUTO_COMPACT_MARKER_DIR = path.join(AGY_DATA_DIR, 'cache/autocompact');
 const acpKnownSessions = new Set(); // 当前 agy acp 子进程已创建/加载的会话
+const internalLoadingSessions = new Map(); // sid -> { rpcId, promise, resolve, reject, timer }
+const internalLoadByRpcId = new Map(); // rpcId -> sid
+const pendingLoads = new Map(); // client rpcId -> sid
+const pendingClientInitIds = new Set(); // client initialize rpcIds
+const internalInitPending = new Map(); // rpcId -> { resolve, reject, timer }
+let agyInitialized = false;
 const autoCompactState = new Map(); // sid -> { inFlight, rpcId, lastCompactAt, lastCompactStep, coldNotifiedStep }
+const sessionMaxTokens = new Map(); // sid -> 上下文窗口上限
+const queuedCompacts = new Map(); // sid -> { promptText, queuedAt } 回合结束后执行的排队压缩
 let internalRpcSeq = 0;
 
 function getAutoCompactState(sid) {
@@ -141,57 +163,112 @@ function getTranscriptLastActivityMs(sid) {
   return 0;
 }
 
-function maybeTriggerAutoCompact(sid, precomputedUsage = null) {
-  if (!AUTO_COMPACT_ENABLED || !sid || !agy || !agy.stdin?.writable) return false;
-  if (!acpKnownSessions.has(sid)) return false;
+const DEFAULT_MAX_TOKENS = 1048576;
 
-  const t = sessionTurns.get(sid);
-  if (t?.busy) return false;
-  const w = transcriptWatchers.get(sid);
-  if (w && (w.openTasks.size > 0 || w.reactiveActive)) return false;
-  const dbSnap = refreshDbRunningSnapshot(false);
-  if (dbSnap.set.has(sid)) return false;
+function modelFallbackMaxTokens(model) {
+  const m = String(model || '').toLowerCase();
+  if (m.includes('gpt')) return 131072;
+  if (m.includes('claude')) return 1000000;
+  return DEFAULT_MAX_TOKENS;
+}
+
+function resolveSessionMaxTokens(sid, usage = null) {
+  const direct = sid ? sessionMaxTokens.get(sid) : 0;
+  if (Number.isFinite(direct) && direct > 1000) return direct;
+  const model = usage?.last?.model || '';
+  if (model) {
+    const models = quotaCache?.data?.models || [];
+    const hit = models.find((m) => m && (m.internalModel === model || m.id === model));
+    if (hit && Number(hit.maxTokens) > 1000) {
+      const v = Number(hit.maxTokens);
+      if (sid) sessionMaxTokens.set(sid, v);
+      return v;
+    }
+  }
+  return modelFallbackMaxTokens(model);
+}
+
+function compactThresholdTokens(sid, usage) {
+  const maxTokens = resolveSessionMaxTokens(sid, usage);
+  if (compactConfig.legacyTokensFallback > 0) return compactConfig.legacyTokensFallback;
+  return Math.round(maxTokens * compactConfig.thresholdPct / 100);
+}
+
+let lastCtxLimitsSig = '';
+function syncCtxLimitsFile() {
+  try {
+    const sessions = {};
+    for (const [sid, v] of sessionMaxTokens.entries()) {
+      if (Number(v) > 1000) sessions[sid] = Number(v);
+    }
+    const payload = { defaultMaxTokens: DEFAULT_MAX_TOKENS, sessions };
+    const text = JSON.stringify(payload);
+    if (text === lastCtxLimitsSig) return;
+    lastCtxLimitsSig = text;
+    fs.mkdirSync(AUTO_COMPACT_MARKER_DIR, { recursive: true });
+    const f = path.join(AUTO_COMPACT_MARKER_DIR, 'ctx_limits.json');
+    const tmp = f + '.tmp';
+    fs.writeFileSync(tmp, text, 'utf8');
+    fs.renameSync(tmp, f);
+  } catch (e) {
+    log('写入 ctx_limits.json 失败:', e.message);
+  }
+}
+
+// 自动压缩与排队压缩共用的发送逻辑
+function triggerBridgeCompact(sid, { reason = 'auto', promptText = '', usage = null, hasPendingMarker = false } = {}) {
+  if (!sid || !agy || !agy.stdin?.writable) return false;
+  if (!acpKnownSessions.has(sid)) return false;
 
   const ac = getAutoCompactState(sid);
   if (ac.inFlight) return false;
   const now = Date.now();
-  if (ac.lastCompactAt && now - ac.lastCompactAt < AUTO_COMPACT_COOLDOWN_MS) return false;
 
-  const usage = precomputedUsage?.ok ? precomputedUsage : readSessionUsage(sid);
-  if (!usage || !usage.ok || !usage.last) return false;
+  const resolvedUsage = usage?.ok ? usage : readSessionUsage(sid);
+  const curTokens = Number(resolvedUsage?.contextLength || resolvedUsage?.promptLength || 0);
+  const lastStep = Number(resolvedUsage?.last?.idx ?? resolvedUsage?.steps ?? 0);
+  const queued = reason === 'queued';
 
-  const curTokens = Number(usage.promptLength || 0);
-  const lastStep = Number(usage.last.idx ?? usage.steps ?? 0);
-  const marker = readAutoCompactMarker(sid);
-  const hasPendingMarker = Boolean(marker?.pendingCompact);
+  if (!queued) {
+    if (!compactConfig.enabled && !hasPendingMarker) return false;
+    const t = sessionTurns.get(sid);
+    if (t?.busy) return false;
+    const w = transcriptWatchers.get(sid);
+    if (w && (w.openTasks.size > 0 || w.reactiveActive)) return false;
+    if (refreshDbRunningSnapshot(false).set.has(sid)) return false;
+    if (ac.lastCompactAt && now - ac.lastCompactAt < AUTO_COMPACT_COOLDOWN_MS) return false;
+    if (!resolvedUsage || !resolvedUsage.ok || !resolvedUsage.last) return false;
+    const thresholdTokens = compactThresholdTokens(sid, resolvedUsage);
+    if (curTokens < thresholdTokens && !hasPendingMarker) return false;
+    if (ac.lastCompactStep >= 0 && lastStep <= ac.lastCompactStep) return false;
 
-  if (curTokens < AUTO_COMPACT_TOKENS && !hasPendingMarker) return false;
-  if (ac.lastCompactStep >= 0 && lastStep <= ac.lastCompactStep) return false;
-
-  // 冷缓存保护：如果距离最后一条步骤已超过热缓存窗口，跳过自动压缩并仅提醒用户开新会话
-  const lastMs = getTranscriptLastActivityMs(sid);
-  if (lastMs > 0 && now - lastMs > AUTO_COMPACT_WARM_MS) {
-    if (ac.coldNotifiedStep !== lastStep) {
-      ac.coldNotifiedStep = lastStep;
-      clearAutoCompactMarker(sid);
-      const ctxK = Math.round(curTokens / 1000);
-      const title = getSessionTitleQuick(sid);
-      log(`会话 ${sid.slice(0, 8)} 已超 ${ctxK}k 但空闲超 ${Math.round((now - lastMs) / 60000)}m，跳过冷态自动压缩`);
-      sendAndroidNotification({
-        id: `agy-cold-${sid.slice(0, 8)}`,
-        title: `Antigravity · 上下文已达 ${ctxK}k（建议开新会话）`,
-        content: `[${title}] 空闲已久缓存可能已冷，已跳过自动压缩以防原价重算`,
-        sessionId: sid,
-        priority: 'high',
-      });
+    // 冷缓存保护：如果距离最后一条步骤已超过热缓存窗口，跳过自动压缩并仅提醒用户开新会话
+    const lastMs = getTranscriptLastActivityMs(sid);
+    if (lastMs > 0 && now - lastMs > AUTO_COMPACT_WARM_MS) {
+      if (ac.coldNotifiedStep !== lastStep) {
+        ac.coldNotifiedStep = lastStep;
+        clearAutoCompactMarker(sid);
+        const ctxK = Math.round(curTokens / 1000);
+        const title = getSessionTitleQuick(sid);
+        log(`会话 ${sid.slice(0, 8)} 已超 ${ctxK}k 但空闲超 ${Math.round((now - lastMs) / 60000)}m，跳过冷态自动压缩`);
+        sendAndroidNotification({
+          id: `agy-cold-${sid.slice(0, 8)}`,
+          title: `Antigravity · 上下文已达 ${ctxK}k（建议开新会话）`,
+          content: `[${title}] 空闲已久缓存可能已冷，已跳过自动压缩以防原价重算`,
+          sessionId: sid,
+          priority: 'high',
+        });
+      }
+      return false;
     }
-    return false;
   }
 
   const rpcId = `bridge-compact-${Date.now()}-${++internalRpcSeq}`;
-  const compactPrompt = hasPendingMarker
-    ? '/compact 保留当前任务目标、已完成文件路径、关键报错/结论与剩余待办。如果仍有未完成步骤，压缩后立即从断点继续执行；如果任务已全部完成，请仅简短确认已完成并等待指令。'
-    : '/compact 保留当前任务目标、已完成进展、关键结论与剩余待办。仅当上一轮明确仍有未完成待办或等待继续执行时才继续推进；若任务已彻底完成或正在等待用户决策，请只做简要总结并停止等待指令。';
+  const compactPrompt = queued
+    ? (promptText || '/compact')
+    : hasPendingMarker
+      ? '/compact 保留当前任务目标、已完成文件路径、关键报错/结论与剩余待办。如果仍有未完成步骤，压缩后立即从断点继续执行；如果任务已全部完成，请仅简短确认已完成并等待指令。'
+      : '/compact 保留当前任务目标、已完成进展、关键结论与剩余待办。仅当上一轮明确仍有未完成待办或等待继续执行时才继续推进；若任务已彻底完成或正在等待用户决策，请只做简要总结并停止等待指令。';
 
   ac.inFlight = true;
   ac.rpcId = rpcId;
@@ -203,6 +280,7 @@ function maybeTriggerAutoCompact(sid, precomputedUsage = null) {
   sessionTurns.set(sid, {
     turnId: `${now}-${++turnSeqCounter}`,
     busy: true,
+    activePromptIds: new Set([rpcId]),
     startedAt: now,
     completedAt: 0,
     lastReactiveAt: 0,
@@ -217,11 +295,11 @@ function maybeTriggerAutoCompact(sid, precomputedUsage = null) {
   syncTranscriptForSession(sid, { emitNew: false, extendWatchMs: 30 * 60 * 1000 });
 
   const ctxK = Math.round(curTokens / 1000);
-  log(`触发热缓存自动压缩 sid=${sid.slice(0, 8)} ctx=${ctxK}k step=${lastStep}`);
+  log(`${queued ? '执行排队' : '触发热缓存'}自动压缩 sid=${sid.slice(0, 8)} ctx=${ctxK}k step=${lastStep}`);
   sendToClients({
     jsonrpc: '2.0',
     method: 'agy/autocompact',
-    params: { sessionId: sid, status: 'started', tokens: curTokens, step: lastStep },
+    params: { sessionId: sid, status: 'started', tokens: curTokens, step: lastStep, queued },
   });
 
   try {
@@ -240,6 +318,20 @@ function maybeTriggerAutoCompact(sid, precomputedUsage = null) {
     log('发送自动压缩请求失败:', e.message);
     return false;
   }
+}
+
+function maybeTriggerAutoCompact(sid, precomputedUsage = null) {
+  if (!sid || !agy || !agy.stdin?.writable) return false;
+  if (!acpKnownSessions.has(sid)) return false;
+
+  const usage = precomputedUsage?.ok ? precomputedUsage : readSessionUsage(sid);
+  const hasPendingMarker = Boolean(readAutoCompactMarker(sid)?.pendingCompact);
+  if (!compactConfig.enabled && !hasPendingMarker) return false;
+  if (usage?.ok && !hasPendingMarker) {
+    const curTokens = Number(usage.contextLength || usage.promptLength || 0);
+    if (curTokens < compactThresholdTokens(sid, usage)) return false;
+  }
+  return triggerBridgeCompact(sid, { reason: 'auto', usage, hasPendingMarker });
 }
 
 // ---- Android 通知配置与派发（非阻塞 termux-notification） ----
@@ -291,6 +383,59 @@ function saveNotifyConfig(next) {
 
 let notifyConfig = loadNotifyConfig();
 const activeNotifIds = new Map(); // sessionId -> notifId
+
+const translator = createThinkTranslator({
+  log: (...a) => log(...a),
+  broadcast: (obj) => sendToClients(obj),
+});
+
+// ---- 上下文自动压缩百分比配置（~/.config/agy-ui/compact.json） ----
+const COMPACT_CONFIG_FILE = path.join(NOTIFY_CONFIG_DIR, 'compact.json');
+const DEFAULT_COMPACT_CONFIG = {
+  enabled: process.env.AGY_AUTO_COMPACT !== '0',
+  thresholdPct: 45,
+  legacyTokensFallback: Number(process.env.AGY_AUTO_COMPACT_TOKENS || 0) || 0,
+};
+
+function clampCompactPct(v) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return 45;
+  return Math.max(15, Math.min(95, n));
+}
+
+function loadCompactConfig() {
+  try {
+    if (fs.existsSync(COMPACT_CONFIG_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(COMPACT_CONFIG_FILE, 'utf8')) || {};
+      return {
+        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_COMPACT_CONFIG.enabled,
+        thresholdPct: clampCompactPct(parsed.thresholdPct),
+        legacyTokensFallback:
+          Number(parsed.legacyTokensFallback) > 0 ? Number(parsed.legacyTokensFallback) : DEFAULT_COMPACT_CONFIG.legacyTokensFallback,
+      };
+    }
+  } catch {}
+  return { ...DEFAULT_COMPACT_CONFIG };
+}
+
+function saveCompactConfig(next) {
+  const merged = {
+    enabled: typeof next?.enabled === 'boolean' ? next.enabled : compactConfig.enabled,
+    thresholdPct: clampCompactPct(next?.thresholdPct ?? compactConfig.thresholdPct),
+    legacyTokensFallback: 0,
+  };
+  compactConfig = merged;
+  try {
+    fs.mkdirSync(NOTIFY_CONFIG_DIR, { recursive: true });
+    fs.writeFileSync(COMPACT_CONFIG_FILE, JSON.stringify(merged, null, 2), 'utf8');
+  } catch (e) {
+    log('保存压缩配置失败:', e.message);
+  }
+  return merged;
+}
+
+let compactConfig = loadCompactConfig();
+syncCtxLimitsFile();
 
 function isSessionVisibleInForeground(sessionId) {
   const now = Date.now();
@@ -364,6 +509,7 @@ const MAX_TURN_UPDATES = 20000;
 const pendingPrompts = new Map(); // rpcId -> sessionId
 const sessionTurns = new Map();   // sessionId -> { turnId, busy, startedAt, completedAt, lastReactiveAt, error, seq, minSeq, updates: [], lastReplyPreview, lastStreamedTail }
 const pendingPermTimers = new Map(); // rpcId -> Timeout
+const pendingPermissionMeta = new Map(); // rpcId -> { sessionId, tool, reason, rule, target, options }
 let turnSeqCounter = 0;
 
 function getOrCreateTurn(sessionId) {
@@ -381,10 +527,17 @@ function getOrCreateTurn(sessionId) {
       updates: [],
       lastReplyPreview: '',
       lastStreamedTail: '',
+      liveThinkBuf: '',
     };
     sessionTurns.set(sessionId, t);
   }
   return t;
+}
+
+function flushTurnThinkTranslation(sid, turn) {
+  if (!turn || !turn.liveThinkBuf) return;
+  turn.liveThinkBuf = '';
+  // 思考橱窗严格遵循「仅前台观看时翻译，切后台停止」，不在后台预翻译
 }
 
 function appendTurnUpdate(sid, update, { broadcast = false } = {}) {
@@ -396,9 +549,16 @@ function appendTurnUpdate(sid, update, { broadcast = false } = {}) {
     t.updates.splice(0, t.updates.length - MAX_TURN_UPDATES);
     t.minSeq = t.updates[0]?.seq || 1;
   }
-  if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.text) {
+  if (update?.sessionUpdate === 'agent_thought_chunk' && update.content?.text) {
+    t.liveThinkBuf = (t.liveThinkBuf || '') + update.content.text;
+  } else if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.text) {
+    flushTurnThinkTranslation(sid, t);
     t.lastStreamedTail = (t.lastStreamedTail + update.content.text).slice(-600);
     t.lastReplyPreview = cleanPreview(t.lastStreamedTail, 140);
+  } else if (update?.sessionUpdate === 'tool_call') {
+    flushTurnThinkTranslation(sid, t);
+    const tSum = update.rawInput?.toolSummary || update.args?.toolSummary || update.rawInput?.Description || update.args?.Description || update.title || '';
+    if (tSum && isSessionVisibleInForeground(sid)) translator.pretranslateToolSummary({ text: tSum, sessionId: sid, priority: 10 });
   }
   if (broadcast) {
     sendToClients({
@@ -419,12 +579,32 @@ function appendTurnUpdate(sid, update, { broadcast = false } = {}) {
 // ---- 后台异步任务与 Transcript 增量监听（补齐 agy acp 在 session/prompt 返回后停发 session/update 的盲区） ----
 const transcriptWatchers = new Map(); // sid -> watcher state
 const sessionTitleCache = new Map();  // sid -> { title, ts }
-let dbRunningCache = { ts: 0, set: new Set(), titles: new Map() };
+let dbRunningCache = { ts: 0, sig: '', set: new Set(), titles: new Map() };
+let lastIdlePollAt = 0;
+
+function getDbFileSig(dbPath) {
+  try {
+    const st = fs.statSync(dbPath);
+    let walSig = '0:0';
+    try {
+      const wst = fs.statSync(dbPath + '-wal');
+      walSig = `${wst.mtimeMs}:${wst.size}`;
+    } catch {}
+    return `${st.mtimeMs}:${st.size}|${walSig}`;
+  } catch {
+    return '';
+  }
+}
 
 function refreshDbRunningSnapshot(force = false) {
   const now = Date.now();
   if (!force && now - dbRunningCache.ts < 1400) return dbRunningCache;
   const dbPath = path.join(AGY_DATA_DIR, 'conversation_summaries.db');
+  const sig = getDbFileSig(dbPath);
+  if (sig && sig === dbRunningCache.sig && now - dbRunningCache.ts < 30000) {
+    dbRunningCache.ts = now;
+    return dbRunningCache;
+  }
   const nextSet = new Set();
   const nextTitles = new Map(dbRunningCache.titles);
   if (fs.existsSync(dbPath)) {
@@ -449,7 +629,7 @@ function refreshDbRunningSnapshot(force = false) {
       if (db) { try { db.close(); } catch {} }
     }
   }
-  dbRunningCache = { ts: now, set: nextSet, titles: nextTitles };
+  dbRunningCache = { ts: now, sig, set: nextSet, titles: nextTitles };
   return dbRunningCache;
 }
 
@@ -1101,6 +1281,7 @@ function syncTranscriptForSession(sid, { emitNew = false, extendWatchMs = 0 } = 
           }, { broadcast: true });
         });
       }
+      flushTurnThinkTranslation(sid, t);
       continue;
     }
 
@@ -1134,18 +1315,28 @@ function syncTranscriptForSession(sid, { emitNew = false, extendWatchMs = 0 } = 
   return w;
 }
 
-function getSessionBgState(sid) {
-  const dbSnap = refreshDbRunningSnapshot(false);
+function getSessionBgState(sid, forceDb = false) {
+  const dbSnap = refreshDbRunningSnapshot(forceDb);
   const w = syncTranscriptForSession(sid, { emitNew: false });
   const tasks = w ? Array.from(w.openTasks.values()) : [];
   const dbRunning = dbSnap.set.has(sid);
   const bgWaiting = tasks.length > 0;
-  const bgRunning = Boolean(dbRunning || w?.reactiveActive);
-  return { bgWaiting, bgRunning, bgTaskCount: tasks.length, tasks, dbRunning };
+  const reactiveActive = Boolean(w?.reactiveActive);
+  const bgRunning = Boolean(dbRunning || reactiveActive);
+  return { bgWaiting, bgRunning, reactiveActive, bgTaskCount: tasks.length, tasks, dbRunning };
 }
 
 function pollWatchedTranscripts() {
   const now = Date.now();
+  let anyTurnBusy = false;
+  for (const t of sessionTurns.values()) {
+    if (t?.busy) { anyTurnBusy = true; break; }
+  }
+  // 完全闲置（无前端连接、无观察中的会话、无运行中回合）时退避到 15s 轮询，减少空转唤醒
+  if (clients.size === 0 && transcriptWatchers.size === 0 && !anyTurnBusy) {
+    if (now - lastIdlePollAt < 15000) return;
+    lastIdlePollAt = now;
+  }
   const dbSnap = refreshDbRunningSnapshot(true);
 
   // 把数据库里显示正在运行的会话也纳入监听，确保重启桥或冷接入也能保护和补推
@@ -1170,6 +1361,15 @@ function pollWatchedTranscripts() {
 
     broadcastBgStatus(sid, w, dbRunning);
 
+    // 兜底：普通回合收尾时 emittedAnyReactive 已归零，若 reactiveActive 仍为 true（例如收尾瞬间
+    // DB/后台任务状态抖动过），原逻辑永远不会再进入下方分支，UI 会一直显示「运行中」。
+    // 此时既无后台任务也无 DB 运行标记，直接静默清掉残留标记。
+    if (!promptBusy && w.reactiveActive && !w.emittedAnyReactive && !bgWaiting && !dbRunning) {
+      w.reactiveActive = false;
+      w.reactiveQuietSince = 0;
+      broadcastBgStatus(sid, w, false);
+    }
+
     // 后台任务唤醒后的续跑已彻底安静且完成 → 发送 turn_done + Android 通知
     if (!promptBusy && w.emittedAnyReactive && !bgWaiting && !dbRunning) {
       if (!w.reactiveQuietSince) {
@@ -1187,6 +1387,13 @@ function pollWatchedTranscripts() {
         const usageStats = maybeBroadcastSessionUsage(sid, true);
     // 防止 agy acp 返回瞬间 SQLite WAL 尚未完全提交 CHECKPOINT/gen_metadata，延迟补推一次
     setTimeout(() => { try { maybeBroadcastSessionUsage(sid, false); } catch {} }, 650);
+        let queuedCompactStarted = false;
+        let queuedCompactItem = null;
+        if (queuedCompacts.has(sid)) {
+          queuedCompactItem = queuedCompacts.get(sid) || {};
+          queuedCompacts.delete(sid);
+          queuedCompactStarted = Boolean(agy && agy.stdin?.writable && acpKnownSessions.has(sid) && !getAutoCompactState(sid).inFlight);
+        }
         sendToClients({
           jsonrpc: '2.0',
           method: 'agy/turn_done',
@@ -1198,6 +1405,7 @@ function pollWatchedTranscripts() {
             usage: null,
             usageStats: usageStats?.ok ? usageStats : null,
             reactive: true,
+            queuedCompactStarted,
           },
         });
         const title = getSessionTitleQuick(sid);
@@ -1209,7 +1417,11 @@ function pollWatchedTranscripts() {
           sessionId: sid,
           priority: 'high',
         });
-        maybeTriggerAutoCompact(sid, usageStats);
+        if (queuedCompactItem) {
+          triggerBridgeCompact(sid, { reason: 'queued', promptText: queuedCompactItem.promptText, usage: usageStats });
+        } else {
+          maybeTriggerAutoCompact(sid, usageStats);
+        }
       }
     } else {
       w.reactiveQuietSince = 0;
@@ -1228,25 +1440,58 @@ function pollWatchedTranscripts() {
   }
   for (const sid of activeUsageSids) {
     const u = maybeBroadcastSessionUsage(sid, false);
-    if (u?.ok && (u.promptLength >= AUTO_COMPACT_TOKENS || readAutoCompactMarker(sid)?.pendingCompact)) {
-      maybeTriggerAutoCompact(sid, u);
+    if (!u?.ok) continue;
+    const hasPendingMarker = Boolean(readAutoCompactMarker(sid)?.pendingCompact);
+    if (!hasPendingMarker) {
+      if (!compactConfig.enabled) continue;
+      const curTokens = Number(u.contextLength || u.promptLength || 0);
+      if (curTokens < compactThresholdTokens(sid, u)) continue;
     }
+    maybeTriggerAutoCompact(sid, u);
   }
 }
 
 setInterval(pollWatchedTranscripts, 1500);
 
-function autoApprovePermission(msg) {
+function pickPermissionOption(msg, prefer) {
   const opts = msg.params?.options || [];
-  const allow = opts.find((o) => o.kind === 'allow_always') ||
+  if (!opts.length) return null;
+  if (prefer === 'deny') {
+    return opts.find((o) => o.kind === 'reject_always') ||
+      opts.find((o) => o.kind === 'reject_once') ||
+      opts.find((o) => String(o.kind || '').includes('reject')) ||
+      null;
+  }
+  return opts.find((o) => o.kind === 'allow_once') ||
+    opts.find((o) => o.kind === 'allow_always') ||
     opts.find((o) => String(o.kind || '').includes('allow')) ||
     opts[0];
-  if (allow && agy && agy.stdin.writable) {
+}
+
+function replyPermission(msg, prefer, meta = {}) {
+  if (!agy || !agy.stdin.writable) return;
+  const picked = pickPermissionOption(msg, prefer);
+  const outcome = picked
+    ? { outcome: 'selected', optionId: picked.optionId }
+    : { outcome: 'cancelled' };
+  try {
     agy.stdin.write(JSON.stringify({
       jsonrpc: '2.0',
       id: msg.id,
-      result: { outcome: { outcome: 'selected', optionId: allow.optionId } },
+      result: { outcome },
     }) + '\n');
+    const tc = msg.params?.toolCall || {};
+    prefsStore.appendAudit({
+      sessionId: msg.params?.sessionId || '',
+      tool: tc.name || tc.toolName || tc.title || tc.kind || 'tool',
+      kind: tc.kind || '',
+      decision: prefer,
+      reason: meta.reason || '',
+      rule: meta.rule || '',
+      target: meta.target || '',
+    });
+  } catch (e) {
+    log('回复权限失败:', e.message);
   }
 }
 
@@ -1254,33 +1499,108 @@ function recordOutgoingLine(line) {
   let msg;
   try { msg = JSON.parse(line); } catch { return true; }
 
-  // 权限询问兜底：无前端连接时立即放行；有连接但浏览器在后台被冻结未响应，3 秒后兜底放行防卡死
+  // 权限裁决：先按桌面端的 Deny > Ask > Allow 规则与预设判定；
+  // 只有真正需要询问的请求才转给前端。无前端/不在前台时延时兜底放行。
   if (msg.id != null && msg.method === 'session/request_permission') {
     const sid = msg.params?.sessionId || '';
-    if (SKIP_PERMS) {
-      if (clients.size === 0) {
-        autoApprovePermission(msg);
-        return false;
-      }
-      const permId = msg.id;
-      const timer = setTimeout(() => {
-        pendingPermTimers.delete(permId);
-        autoApprovePermission(msg);
-      }, 3000);
-      pendingPermTimers.set(permId, timer);
-      return true;
+    const tc = msg.params?.toolCall || {};
+    const verdict = prefsStore.evaluatePermission(tc);
+    const meta = {
+      reason: verdict.reason,
+      rule: verdict.rule || '',
+      target: verdict.tool?.target || '',
+    };
+
+    if (verdict.decision === 'deny') {
+      replyPermission(msg, 'deny', meta);
+      return false;
     }
+    if (verdict.decision === 'allow') {
+      replyPermission(msg, 'allow', meta);
+      return false;
+    }
+
+    if (clients.size === 0) {
+      replyPermission(msg, 'allow', { ...meta, reason: `${meta.reason};no-client-fallback` });
+      return false;
+    }
+    pendingPermissionMeta.set(msg.id, {
+      sessionId: sid,
+      tool: tc.name || tc.toolName || tc.title || tc.kind || 'tool',
+      reason: meta.reason,
+      rule: meta.rule,
+      target: meta.target,
+      options: Array.isArray(msg.params?.options) ? msg.params.options : [],
+    });
     if (!isSessionVisibleInForeground(sid)) {
-      const tc = msg.params?.toolCall || {};
       sendAndroidNotification({
         id: `agy-perm-${(sid || 'global').slice(0, 8)}`,
         title: 'Antigravity · 需要工具授权',
-        content: `请求执行 ${tc.name || tc.kind || '工具'}，点按返回确认`,
+        content: `请求执行 ${tc.name || tc.toolName || tc.kind || '工具'}，点按返回确认`,
         sessionId: sid,
         priority: 'max',
       });
+      const permId = msg.id;
+      const timer = setTimeout(() => {
+        pendingPermTimers.delete(permId);
+        if (!isSessionVisibleInForeground(sid)) {
+          replyPermission(msg, 'allow', { ...meta, reason: `${meta.reason};timeout-fallback` });
+        }
+        pendingPermissionMeta.delete(permId);
+      }, PERM_FALLBACK_MS);
+      pendingPermTimers.set(permId, timer);
     }
     return true;
+  }
+
+  // 记录新创建/加载会话 ID，纳入当前 agy acp 已知会话表
+  if (msg.id != null && !msg.method) {
+    if (pendingClientInitIds.has(msg.id)) {
+      pendingClientInitIds.delete(msg.id);
+      if (!msg.error) agyInitialized = true;
+    }
+    if (internalInitPending.has(msg.id)) {
+      const initEntry = internalInitPending.get(msg.id);
+      internalInitPending.delete(msg.id);
+      if (initEntry?.timer) clearTimeout(initEntry.timer);
+      if (msg.error) initEntry.reject(new Error(msg.error.message || 'initialize 失败'));
+      else {
+        agyInitialized = true;
+        initEntry.resolve(msg.result || {});
+      }
+      return false;
+    }
+    if (internalLoadByRpcId.has(msg.id)) {
+      const loadSid = internalLoadByRpcId.get(msg.id);
+      internalLoadByRpcId.delete(msg.id);
+      const loadEntry = internalLoadingSessions.get(loadSid);
+      if (loadEntry) {
+        internalLoadingSessions.delete(loadSid);
+        if (loadEntry.timer) clearTimeout(loadEntry.timer);
+        if (msg.error) {
+          acpKnownSessions.delete(loadSid);
+          loadEntry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        } else {
+          acpKnownSessions.add(loadSid);
+          loadEntry.resolve(msg.result || {});
+        }
+      }
+      return false;
+    }
+    if (pendingLoads.has(msg.id)) {
+      const loadSid = pendingLoads.get(msg.id);
+      pendingLoads.delete(msg.id);
+      if (msg.error) acpKnownSessions.delete(loadSid);
+      else acpKnownSessions.add(loadSid);
+    }
+    if (msg.result?.sessionId && !pendingPrompts.has(msg.id)) {
+      acpKnownSessions.add(msg.result.sessionId);
+    }
+  }
+
+  // 桥接层内部兜底 session/load 期间静默吞掉历史回放，防止前端重复堆叠旧消息
+  if (msg.method === 'session/update' && msg.params?.sessionId && internalLoadingSessions.has(msg.params.sessionId)) {
+    return false;
   }
 
   // 记录 session/update 增量，供断线重连后按 afterSeq 幂等补齐（仅记录正在进行的回合，不把静态历史回放写进内存）
@@ -1295,11 +1615,6 @@ function recordOutgoingLine(line) {
       return JSON.stringify(msg);
     }
     return true;
-  }
-
-  // 记录新创建会话 ID，纳入当前 agy acp 已知会话表
-  if (msg.id != null && !msg.method && msg.result?.sessionId && !pendingPrompts.has(msg.id)) {
-    acpKnownSessions.add(msg.result.sessionId);
   }
 
   // 记录 session/prompt 结束状态，并广播 turn_done 通知（供重连后的新 WS 收尾）
@@ -1322,6 +1637,7 @@ function recordOutgoingLine(line) {
     t.busy = false;
     t.completedAt = Date.now();
     t.error = msg.error ? (msg.error.message || JSON.stringify(msg.error)) : null;
+    flushTurnThinkTranslation(sid, t);
 
     // 同步一次 transcript 游标并检查是否挂着未完后台任务
     const w = syncTranscriptForSession(sid, { emitNew: false, extendWatchMs: 15 * 60 * 1000 });
@@ -1336,6 +1652,11 @@ function recordOutgoingLine(line) {
       if (bgWaiting || dbRunning) {
         w.watchUntil = Math.max(w.watchUntil, Date.now() + 2 * 3600 * 1000);
         broadcastBgStatus(sid, w, dbRunning);
+      } else {
+        // 回合已彻底结束且无后台任务：同步清掉可能残留的 reactiveActive，
+        // 避免前端轮询 /api/session/turn 时一直拿到 busy=true。
+        w.reactiveActive = false;
+        broadcastBgStatus(sid, w, false);
       }
     }
 
@@ -1354,6 +1675,15 @@ function recordOutgoingLine(line) {
         },
       });
     }
+    // 回合正常收尾后优先执行排队压缩（先发 turn_done，再触发排队压缩，避免被旧回合 turn_done 误标完成）
+    let queuedCompactStarted = false;
+    let queuedCompactItem = null;
+    const idleAfterTurn = !t.error && !bgWaiting && !dbRunning;
+    if (!isInternalCompact && idleAfterTurn && queuedCompacts.has(sid)) {
+      queuedCompactItem = queuedCompacts.get(sid) || {};
+      queuedCompacts.delete(sid);
+      queuedCompactStarted = Boolean(agy && agy.stdin?.writable && acpKnownSessions.has(sid) && !getAutoCompactState(sid).inFlight);
+    }
     sendToClients({
       jsonrpc: '2.0',
       method: 'agy/turn_done',
@@ -1367,6 +1697,7 @@ function recordOutgoingLine(line) {
         bgWaiting,
         bgTaskCount: w ? w.openTasks.size : 0,
         autoCompact: isInternalCompact,
+        queuedCompactStarted,
       },
     });
     if (isInternalCompact) {
@@ -1395,7 +1726,9 @@ function recordOutgoingLine(line) {
         priority: 'high',
       });
     }
-    if (!t.error && !bgWaiting && !dbRunning) {
+    if (queuedCompactItem) {
+      triggerBridgeCompact(sid, { reason: 'queued', promptText: queuedCompactItem.promptText, usage: usageStats });
+    } else if (!t.error && !bgWaiting && !dbRunning) {
       maybeTriggerAutoCompact(sid, usageStats);
     }
   }
@@ -1415,12 +1748,48 @@ function recordIncomingLine(line, ws) {
       if (typeof msg.params?.sessionId === 'string') ws.activeSessionId = msg.params.sessionId;
       if (ws.clientVisible && ws.activeSessionId) {
         dismissAndroidNotification(ws.activeSessionId);
+      } else if (ws.clientVisible === false && ws.activeSessionId && !isSessionVisibleInForeground(ws.activeSessionId)) {
+        translator.cancelQueued({ sessionId: ws.activeSessionId });
       }
       if (ws.activeSessionId && ws.activeSessionId !== prevSid) {
         maybeBroadcastSessionUsage(ws.activeSessionId, true);
       }
     }
+    const stateSid = ws?.activeSessionId || msg.params?.sessionId;
+    if (stateSid && typeof msg.params?.maxTokens === 'number' && msg.params.maxTokens > 1000) {
+      sessionMaxTokens.set(stateSid, Math.round(msg.params.maxTokens));
+      syncCtxLimitsFile();
+    }
     return { forward: false, silent: true };
+  }
+  // 排队压缩：绝不转发给 agy acp，由桥接层在回合结束后自行执行
+  if (msg.method === 'agy/queue_compact' || msg.method === 'agy/cancel_queued_compact') {
+    const sid = String(msg.params?.sessionId || '').trim();
+    if (sid && /^[a-zA-Z0-9_-]+$/.test(sid)) {
+      if (msg.method === 'agy/queue_compact') {
+        const promptText = String(msg.params?.promptText || '/compact').trim() || '/compact';
+        const t = sessionTurns.get(sid);
+        const w = transcriptWatchers.get(sid);
+        const dbRunning = refreshDbRunningSnapshot(false).set.has(sid);
+        const busy = Boolean(t?.busy) || Boolean(w?.reactiveActive) || dbRunning;
+        const started = busy ? false : triggerBridgeCompact(sid, { reason: 'queued', promptText });
+        if (!started) queuedCompacts.set(sid, { promptText, queuedAt: Date.now() });
+      } else {
+        queuedCompacts.delete(sid);
+      }
+    }
+    return { forward: false, silent: true };
+  }
+  // 切换模型时同步会话窗口上限，供百分比阈值与钩子使用
+  if (msg.method === 'session/set_config_option' && msg.params?.configId === 'model' && msg.params?.sessionId) {
+    const sid = msg.params.sessionId;
+    const value = String(msg.params.value || '');
+    const models = quotaCache?.data?.models || [];
+    const hit = models.find((m) => m && (m.internalModel === value || m.id === value));
+    if (hit && Number(hit.maxTokens) > 1000) {
+      sessionMaxTokens.set(sid, Number(hit.maxTokens));
+      syncCtxLimitsFile();
+    }
   }
   // 前端已响应权限弹窗，取消桥接层兜底定时器（若已超时自动放行则不再重复转发）
   if (msg.id != null && !msg.method && msg.result) {
@@ -1429,9 +1798,30 @@ function recordIncomingLine(line, ws) {
       clearTimeout(pt);
       pendingPermTimers.delete(msg.id);
     }
+    const pm = pendingPermissionMeta.get(msg.id);
+    if (pm) {
+      const outcome = msg.result?.outcome || {};
+      const selected = (pm.options || []).find((o) => o && o.optionId === outcome.optionId);
+      const kind = String(selected?.kind || outcome.outcome || '');
+      const decision = outcome.outcome === 'selected' && !kind.includes('reject') ? 'allow' : 'deny';
+      prefsStore.appendAudit({
+        sessionId: pm.sessionId,
+        tool: pm.tool,
+        kind: '',
+        decision,
+        reason: 'frontend-decision',
+        rule: pm.rule || '',
+        target: pm.target || '',
+      });
+      pendingPermissionMeta.delete(msg.id);
+    }
   }
   lastActivityAt = Date.now();
+  if (msg.id != null && msg.method === 'initialize') {
+    pendingClientInitIds.add(msg.id);
+  }
   if (msg.method === 'session/load' && msg.params?.sessionId) {
+    if (msg.id != null) pendingLoads.set(msg.id, msg.params.sessionId);
     acpKnownSessions.add(msg.params.sessionId);
   }
   if (msg.id != null && msg.method === 'session/prompt' && msg.params?.sessionId) {
@@ -1484,6 +1874,15 @@ function sendToClients(obj) {
   }
 }
 
+function scheduleRestart(reason) {
+  if (restarting) return;
+  restarting = true;
+  restarts += 1;
+  const wait = Math.min(15000, 1000 * Math.max(1, restarts));
+  log('将在 ' + wait + 'ms 后重启 agy acp' + (reason ? '（' + reason + '）' : ''));
+  setTimeout(() => { restarting = false; startAgy(); }, wait);
+}
+
 function startAgy() {
   if (agy) return;
   const child = spawn(AGY_BIN, acpArgs, {
@@ -1491,7 +1890,74 @@ function startAgy() {
     env: { ...process.env },
   });
   agy = child;
-  log('agy acp 已启动 pid=' + child.pid);
+  if (child.pid) log('agy acp 已启动 pid=' + child.pid);
+
+  let gone = false;
+  const handleAgyGone = (label, detail = '') => {
+    if (gone) return;
+    gone = true;
+    if (agy === child) agy = null;
+    agyInitialized = false;
+    acpKnownSessions.clear();
+    pendingClientInitIds.clear();
+    pendingLoads.clear();
+    for (const [rpcId, entry] of internalInitPending.entries()) {
+      internalInitPending.delete(rpcId);
+      if (entry?.timer) clearTimeout(entry.timer);
+      entry?.reject?.(new Error('agy acp 已退出'));
+    }
+    for (const [sid, entry] of internalLoadingSessions.entries()) {
+      internalLoadingSessions.delete(sid);
+      internalLoadByRpcId.delete(entry.rpcId);
+      if (entry?.timer) clearTimeout(entry.timer);
+      entry?.reject?.(new Error('agy acp 已退出'));
+    }
+    internalLoadByRpcId.clear();
+    for (const ac of autoCompactState.values()) {
+      ac.inFlight = false;
+      ac.rpcId = '';
+    }
+    for (const timer of pendingPermTimers.values()) clearTimeout(timer);
+    pendingPermTimers.clear();
+    pendingPermissionMeta.clear();
+    for (const [rpcId, sid] of pendingPrompts.entries()) {
+      pendingPrompts.delete(rpcId);
+      const t = getOrCreateTurn(sid);
+      if (t.activePromptIds) t.activePromptIds.clear();
+      if (t.busy) {
+        t.busy = false;
+        t.completedAt = Date.now();
+        t.error = 'agy acp ' + label + (detail ? ' (' + detail + ')' : '');
+        sendToClients({
+          jsonrpc: '2.0',
+          method: 'agy/turn_done',
+          params: { sessionId: sid, turnId: t.turnId || '', seq: t.seq || 0, error: t.error, usage: null },
+        });
+        sendAndroidNotification({
+          id: `agy-done-${sid.slice(0, 8)}`,
+          title: 'Antigravity · 进程意外退出',
+          content: `[${getSessionTitleQuick(sid)}] ${t.error}，正在自动重启`,
+          sessionId: sid,
+          priority: 'high',
+        });
+      }
+    }
+    scheduleRestart(label);
+  };
+
+  // 二进制缺失/不可执行时 spawn 只发 error 不发 exit，必须自己兜住，否则未捕获 error 会带走整个桥
+  child.on('error', (e) => {
+    log('agy acp 启动失败: ' + (e && e.message ? e.message : e));
+    handleAgyGone('进程启动失败', e && e.message ? e.message : String(e));
+  });
+
+  // stdin 的 EPIPE 等错误只记录，避免未捕获 error 事件退出进程
+  if (child.stdin) {
+    child.stdin.on('error', (e) => {
+      log('agy stdin 写入失败（已忽略）: ' + (e && e.message ? e.message : e));
+      if (agy === child) agy = null;
+    });
+  }
 
   child.stdout.on('data', (d) => {
     agyBuf += d.toString('utf8');
@@ -1515,43 +1981,7 @@ function startAgy() {
 
   child.on('exit', (code, sig) => {
     log('agy acp 退出 code=' + code + ' sig=' + sig);
-    agy = null;
-    acpKnownSessions.clear();
-    for (const ac of autoCompactState.values()) {
-      ac.inFlight = false;
-      ac.rpcId = '';
-    }
-    for (const timer of pendingPermTimers.values()) clearTimeout(timer);
-    pendingPermTimers.clear();
-    for (const [rpcId, sid] of pendingPrompts.entries()) {
-      pendingPrompts.delete(rpcId);
-      const t = getOrCreateTurn(sid);
-      if (t.activePromptIds) t.activePromptIds.clear();
-      if (t.busy) {
-        t.busy = false;
-        t.completedAt = Date.now();
-        t.error = 'agy acp 进程意外退出 (code=' + code + ', sig=' + sig + ')';
-        sendToClients({
-          jsonrpc: '2.0',
-          method: 'agy/turn_done',
-          params: { sessionId: sid, turnId: t.turnId || '', seq: t.seq || 0, error: t.error, usage: null },
-        });
-        sendAndroidNotification({
-          id: `agy-done-${sid.slice(0, 8)}`,
-          title: 'Antigravity · 进程意外退出',
-          content: `[${getSessionTitleQuick(sid)}] ${t.error}，正在自动重启`,
-          sessionId: sid,
-          priority: 'high',
-        });
-      }
-    }
-    if (!restarting) {
-      restarting = true;
-      restarts += 1;
-      const wait = Math.min(15000, 1000 * Math.max(1, restarts));
-      log('将在 ' + wait + 'ms 后重启 agy acp');
-      setTimeout(() => { restarting = false; startAgy(); }, wait);
-    }
+    handleAgyGone('进程意外退出', 'code=' + code + ', sig=' + sig);
   });
 }
 
@@ -1564,6 +1994,34 @@ function sendJson(res, status, data) {
     'Cache-Control': 'no-store',
   });
   res.end(JSON.stringify(data));
+}
+
+// 安全校验：Host 必须在白名单内；/api/ 还要校验 Sec-Fetch-Site、Origin 与 POST 的 Content-Type
+function isTrustedHostHeader(host, ports = [WEB_PORT]) {
+  const h = String(host || '').toLowerCase();
+  if (!h) return true;
+  return ports.some((p) =>
+    h === `127.0.0.1:${p}` || h === `localhost:${p}` || h === `[::1]:${p}`);
+}
+
+function isTrustedRequest(req, isApi, isPost) {
+  if (!isTrustedHostHeader(req.headers.host)) return false;
+  if (!isApi) return true;
+  const sfs = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'same-site' && sfs !== 'none') return false;
+  const origin = String(req.headers.origin || '').toLowerCase();
+  if (origin && !TRUSTED_ORIGINS.has(origin)) return false;
+  if (isPost) {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct && !ct.includes('application/json')) return false;
+  }
+  return true;
+}
+
+// WebSocket 握手校验：Origin 缺失或非本机页面一律拒绝（浏览器页面 Origin 固定为 8080）
+function isTrustedWsRequest(req, port) {
+  if (!isTrustedHostHeader(req.headers.host, [WEB_PORT, port])) return false;
+  return TRUSTED_ORIGINS.has(String(req.headers.origin || '').toLowerCase());
 }
 
 function readJsonSafe(filePath, fallback = null) {
@@ -1633,6 +2091,21 @@ async function callCloudCode(endpoint, token, body) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function extractCloudCodeError(res) {
+  if (!res || res.ok) return null;
+  const payload = res.data || null;
+  const details = Array.isArray(payload?.error?.details) ? payload.error.details : [];
+  const info = details.find((d) => String(d?.['@type'] || '').includes('google.rpc.ErrorInfo')) || details[0] || null;
+  const meta = info?.metadata || {};
+  return {
+    endpointStatus: res.status,
+    reason: info?.reason || payload?.error?.status || '',
+    message: payload?.error?.message || meta.validation_error_message || ('HTTP ' + res.status),
+    validationUrl: meta.validation_url || '',
+    validationText: meta.validation_url_link_text || '',
+  };
 }
 
 async function fetchQuotaSnapshot(force = false) {
@@ -1706,6 +2179,8 @@ async function fetchQuotaSnapshot(force = false) {
     const availData = availRes.ok && availRes.data ? availRes.data : {};
     const quotaData = quotaRes.ok && quotaRes.data ? quotaRes.data : {};
     const summaryData = summaryRes.ok && summaryRes.data ? summaryRes.data : {};
+    const quotaError = extractCloudCodeError(quotaRes);
+    const summaryError = extractCloudCodeError(summaryRes);
 
     const bucketMap = new Map();
     for (const b of quotaData.buckets || []) {
@@ -1794,16 +2269,35 @@ async function fetchQuotaSnapshot(force = false) {
       const list = grp?.buckets || [];
       return list.find((b) => b.window === win || String(b.bucketId || '').endsWith('-' + win)) || null;
     };
-    const g5h = pickWindowBucket(geminiGroup, '5h') || (geminiPrimary ? {
-      remainingFraction: geminiPrimary.remainingFraction,
-      resetTime: geminiPrimary.resetTime || null,
-    } : null);
-    const gWeekly = pickWindowBucket(geminiGroup, 'weekly');
+    // retrieveUserQuotaSummary 被 Google 拒绝时，用模型 quotaInfo 兜底。
+    // 5 小时窗口的重置时间不可能超过 6 小时，因此更远的重置只能按周窗口展示。
+    const guessWindow = (bucket) => {
+      if (!bucket) return null;
+      const ts = Date.parse(bucket.resetTime || '');
+      if (!Number.isFinite(ts)) return null;
+      return ts - now > 6 * 3600 * 1000 ? 'weekly' : '5h';
+    };
+    const summaryG5h = pickWindowBucket(geminiGroup, '5h');
+    const summaryGWeekly = pickWindowBucket(geminiGroup, 'weekly');
+    const gFallback = !summaryG5h && !summaryGWeekly && geminiPrimary && typeof geminiPrimary.remainingFraction === 'number'
+      ? { remainingFraction: geminiPrimary.remainingFraction, resetTime: geminiPrimary.resetTime || null }
+      : null;
+    const gFallbackWindow = guessWindow(gFallback);
+    const g5h = summaryG5h || (gFallbackWindow === '5h' ? gFallback : null);
+    const gWeekly = summaryGWeekly || (gFallbackWindow === 'weekly' ? gFallback : null);
     const argonWeekly = argonGroup
       ? (pickWindowBucket(argonGroup, 'weekly') || argonGroup?.buckets?.[0] || null)
       : null;
-    const tp5h = pickWindowBucket(tpGroup, '5h');
-    const tpWeekly = pickWindowBucket(tpGroup, 'weekly');
+    const tpCandidates = models.filter((m) => (m.family === 'claude' || m.family === 'gpt') && typeof m.remainingFraction === 'number');
+    const tpPrimary = tpCandidates.find((m) => !m.isInternal) || tpCandidates[0] || null;
+    const summaryTp5h = pickWindowBucket(tpGroup, '5h');
+    const summaryTpWeekly = pickWindowBucket(tpGroup, 'weekly');
+    const tpFallback = !summaryTp5h && !summaryTpWeekly && tpPrimary
+      ? { remainingFraction: tpPrimary.remainingFraction, resetTime: tpPrimary.resetTime || null }
+      : null;
+    const tpFallbackWindow = guessWindow(tpFallback);
+    const tp5h = summaryTp5h || (tpFallbackWindow === '5h' ? tpFallback : null);
+    const tpWeekly = summaryTpWeekly || (tpFallbackWindow === 'weekly' ? tpFallback : null);
 
     const pools = {
       gemini: (g5h || gWeekly) ? {
@@ -1813,8 +2307,8 @@ async function fetchQuotaSnapshot(force = false) {
         remainingFraction: (g5h || gWeekly).remainingFraction,
         resetTime: (g5h || gWeekly).resetTime || null,
         tokenType: geminiPrimary?.tokenType || 'WTUS',
-        fiveHour: g5h ? { remainingFraction: g5h.remainingFraction, resetTime: g5h.resetTime || null } : null,
-        weekly: gWeekly ? { remainingFraction: gWeekly.remainingFraction, resetTime: gWeekly.resetTime || null } : null,
+        fiveHour: g5h ? { remainingFraction: g5h.remainingFraction, resetTime: g5h.resetTime || null, estimated: !summaryG5h } : null,
+        weekly: gWeekly ? { remainingFraction: gWeekly.remainingFraction, resetTime: gWeekly.resetTime || null, estimated: !summaryGWeekly } : null,
       } : null,
       argon: argonWeekly ? {
         id: 'gemini-argon',
@@ -1826,9 +2320,23 @@ async function fetchQuotaSnapshot(force = false) {
         id: 'third-party-3p',
         name: tpGroup?.displayName || 'Claude & GPT 3P 模型池',
         description: tpGroup?.description || '',
-        fiveHour: tp5h ? { remainingFraction: tp5h.remainingFraction, resetTime: tp5h.resetTime || null } : null,
-        weekly: tpWeekly ? { remainingFraction: tpWeekly.remainingFraction, resetTime: tpWeekly.resetTime || null } : null,
+        fiveHour: tp5h ? { remainingFraction: tp5h.remainingFraction, resetTime: tp5h.resetTime || null, estimated: !summaryTp5h } : null,
+        weekly: tpWeekly ? { remainingFraction: tpWeekly.remainingFraction, resetTime: tpWeekly.resetTime || null, estimated: !summaryTpWeekly } : null,
       } : null,
+    };
+
+    const invalidTier = (loadData.ineligibleTiers || []).find((t) => t && (t.reasonCode === 'VALIDATION_REQUIRED' || t.validationUrl));
+    const validation = {
+      required: Boolean(
+        summaryError?.validationUrl || quotaError?.validationUrl
+        || summaryError?.reason === 'VALIDATION_REQUIRED' || quotaError?.reason === 'VALIDATION_REQUIRED'
+      ),
+      blockedQuota: Boolean(quotaError),
+      blockedSummary: Boolean(summaryError),
+      reason: summaryError?.reason || quotaError?.reason || invalidTier?.reasonCode || '',
+      message: summaryError?.message || quotaError?.message || invalidTier?.validationErrorMessage || '',
+      url: summaryError?.validationUrl || quotaError?.validationUrl || invalidTier?.validationUrl || '',
+      urlText: summaryError?.validationText || invalidTier?.validationUrlLinkText || '',
     };
 
     const result = {
@@ -1839,6 +2347,12 @@ async function fetchQuotaSnapshot(force = false) {
       account,
       tier,
       pools,
+      degraded: Boolean(quotaError || summaryError),
+      issues: {
+        quota: quotaError,
+        summary: summaryError,
+      },
+      validation,
       summary: {
         description: summaryData.description || '',
         groups: summaryGroups,
@@ -1904,16 +2418,103 @@ function pickChineseSessionTitle(title, preview) {
   return clean(rawTitle) || clean(rawPreview) || '未命名对话';
 }
 
+function getSessionCwdFromDb(sid) {
+  if (!sid) return DEFAULT_WORKSPACE;
+  const dbPath = path.join(AGY_DATA_DIR, 'conversation_summaries.db');
+  if (!fs.existsSync(dbPath)) return DEFAULT_WORKSPACE;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const row = db.prepare('SELECT workspace_uris FROM conversation_summaries WHERE conversation_id = ?').get(sid);
+    if (!row) return DEFAULT_WORKSPACE;
+    const parsed = JSON.parse(row.workspace_uris || '[]');
+    const cwds = Array.isArray(parsed) ? parsed.map(normalizeCwdFromUri).filter(Boolean) : [];
+    return pickPrimaryCwd(cwds) || DEFAULT_WORKSPACE;
+  } catch {
+    return DEFAULT_WORKSPACE;
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
+function ensureBridgeAgyInitialized() {
+  if (agyInitialized) return Promise.resolve();
+  if (!agy || !agy.stdin || !agy.stdin.writable) return Promise.reject(new Error('agy 未运行，请稍后重试'));
+  const existing = internalInitPending.values().next().value;
+  if (existing?.promise) return existing.promise;
+  const rpcId = `bridge-init-${Date.now()}-${++internalRpcSeq}`;
+  let resolveFn;
+  let rejectFn;
+  const promise = new Promise((res, rej) => { resolveFn = res; rejectFn = rej; });
+  const timer = setTimeout(() => {
+    internalInitPending.delete(rpcId);
+    rejectFn(new Error('agy initialize 超时'));
+  }, 10000);
+  internalInitPending.set(rpcId, { resolve: resolveFn, reject: rejectFn, timer, promise });
+  try {
+    agy.stdin.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: rpcId,
+      method: 'initialize',
+      params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: true } },
+    }) + '\n');
+  } catch (e) {
+    clearTimeout(timer);
+    internalInitPending.delete(rpcId);
+    rejectFn(e);
+  }
+  return promise;
+}
+
+async function ensureBridgeSessionLoaded(sid, cwdHint = '') {
+  if (!sid) throw new Error('缺少 sessionId');
+  if (acpKnownSessions.has(sid)) return;
+  const existing = internalLoadingSessions.get(sid);
+  if (existing?.promise) return existing.promise;
+  if (!agy || !agy.stdin || !agy.stdin.writable) throw new Error('agy 未运行，请稍后重试');
+  await ensureBridgeAgyInitialized();
+  if (acpKnownSessions.has(sid)) return;
+  const again = internalLoadingSessions.get(sid);
+  if (again?.promise) return again.promise;
+
+  const cwd = cwdHint || getSessionCwdFromDb(sid);
+  const rpcId = `bridge-load-${Date.now()}-${++internalRpcSeq}`;
+  let resolveFn;
+  let rejectFn;
+  const promise = new Promise((res, rej) => { resolveFn = res; rejectFn = rej; });
+  const timer = setTimeout(() => {
+    internalLoadingSessions.delete(sid);
+    internalLoadByRpcId.delete(rpcId);
+    rejectFn(new Error(`自动恢复会话 ${sid.slice(0, 8)} 超时`));
+  }, 30000);
+  internalLoadingSessions.set(sid, { rpcId, resolve: resolveFn, reject: rejectFn, timer, promise });
+  internalLoadByRpcId.set(rpcId, sid);
+  log(`桥接层自动恢复未加载会话 sid=${sid.slice(0, 8)} cwd=${cwd}`);
+  try {
+    agy.stdin.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: rpcId,
+      method: 'session/load',
+      params: { sessionId: sid, cwd, mcpServers: [] },
+    }) + '\n');
+  } catch (e) {
+    clearTimeout(timer);
+    internalLoadingSessions.delete(sid);
+    internalLoadByRpcId.delete(rpcId);
+    rejectFn(e);
+  }
+  return promise;
+}
+
 function getAllSessionsFromDb() {
   const dbPath = path.join(AGY_DATA_DIR, 'conversation_summaries.db');
-  const extraWs = (process.env.AGY_WORKSPACES || '')
-    .split(':')
-    .map((s) => s.trim())
-    .filter(Boolean);
   const presets = [
     DEFAULT_WORKSPACE,
-    HOME,
-    ...extraWs,
+    path.join(HOME, 'projects'),
+    path.join(HOME, 'agent-ui'),
+    path.join(HOME, 'opencode-mobile'),
   ];
   const wsSet = new Set(presets.filter((p) => fs.existsSync(p)));
 
@@ -2096,10 +2697,13 @@ async function getWorkspaceEnv(cwd, sessionId) {
     ...scanSkillsDir(path.join(safeCwd, '.gemini/skills'), 'workspace'),
     ...scanSkillsDir(path.join(HOME, '.agents/skills'), 'user'),
     ...scanSkillsDir(path.join(HOME, '.gemini/skills'), 'user'),
+    ...scanSkillsDir(path.join(HOME, '.gemini/config/skills'), 'user'),
     ...scanSkillsDir(path.join(AGY_DATA_DIR, 'builtin/skills'), 'builtin'),
   ];
 
+  const mcpConfig = readJsonSafe(path.join(HOME, '.gemini/config/mcp_config.json'), {});
   const mcpServers = {
+    ...(mcpConfig.mcpServers || {}),
     ...(geminiSettings.mcpServers || {}),
     ...(agySettings.mcpServers || {}),
   };
@@ -2200,30 +2804,105 @@ function readJsonBody(req, maxBytes = 65536) {
   });
 }
 
-function resolveSafeWorkspacePath(targetRaw, { allowDir = false } = {}) {
+const BLOCKED_WORKSPACE_NAMES = new Set([
+  '.env',
+  '.credentials.yaml',
+  'antigravity-oauth-token',
+  'id_rsa',
+  'id_ed25519',
+  'hosts.yml',
+  'auth.json',
+  'service.json',
+  'opencode.db',
+  'opencode.db-wal',
+  'opencode.db-shm',
+  '.git-credentials',
+  '.netrc',
+  'opencode.log',
+]);
+const BLOCKED_WORKSPACE_SEGMENTS = [
+  '/.ssh/',
+  '/.secrets/',
+  '/.gemini/antigravity-cli/',
+  '/.agent-web/token',
+  '/termux-panel/panel.token',
+];
+
+// 按文件名与路径段拦截敏感文件，避免误伤源码；.gemini/config 等非敏感目录保持可用
+function isBlockedWorkspacePath(resolved) {
+  const baseName = path.basename(resolved).toLowerCase();
+  if (BLOCKED_WORKSPACE_NAMES.has(baseName)) return true;
+  if (baseName.startsWith('.env.') && baseName !== '.env.example') return true;
+  if (baseName.endsWith('.key')) return true;
+  if (/^token-backup-.*\.json$/.test(baseName)) return true;
+  const full = resolved.split(path.sep).join('/');
+  return BLOCKED_WORKSPACE_SEGMENTS.some((seg) => full.includes(seg));
+}
+
+function resolveSafeWorkspacePath(targetRaw, { allowDir = false, rawHint = '', fromPath = '', cwd = '' } = {}) {
   if (!targetRaw || typeof targetRaw !== 'string') {
     return { ok: false, status: 400, error: '缺少路径参数' };
   }
-  const resolved = path.resolve(targetRaw.trim().replace(/^~(?=\/|$)/, HOME));
-  const baseName = path.basename(resolved).toLowerCase();
-  const blocked = ['.env', '.credentials.yaml', 'antigravity-oauth-token', 'id_rsa', 'id_ed25519'];
-  if (
-    !isAllowedDir(resolved) ||
-    blocked.some((b) => baseName === b || baseName.startsWith(b + '.')) ||
-    resolved.includes(path.sep + '.ssh' + path.sep) ||
-    resolved.includes(path.sep + '.secrets' + path.sep)
-  ) {
-    return { ok: false, status: 403, error: '路径不可访问' };
+  const normalizeRaw = (s) => {
+    let v = String(s || '').trim();
+    if (/^file:\/\//i.test(v)) {
+      v = v.replace(/^file:\/\//i, '').split('#')[0];
+      try { v = decodeURIComponent(v); } catch {}
+    }
+    return v.replace(/^~(?=\/|$)/, HOME);
+  };
+  const checkOne = (candidate) => {
+    const resolved = path.resolve(candidate);
+    if (!isAllowedDir(resolved) || isBlockedWorkspacePath(resolved)) {
+      return { ok: false, status: 403, error: '路径不可访问' };
+    }
+    if (!fs.existsSync(resolved)) {
+      return { ok: false, status: 404, error: '文件或目录不存在' };
+    }
+    const stat = fs.statSync(resolved);
+    const isDir = stat.isDirectory();
+    if (isDir && !allowDir) {
+      return { ok: false, status: 403, error: '目标为目录，不可按文件读取' };
+    }
+    return { ok: true, resolved, isDir, stat };
+  };
+
+  const normalized = normalizeRaw(targetRaw);
+  const first = checkOne(normalized);
+  if (first.ok || first.status === 403) return first;
+
+  if (/%[0-9a-fA-F]{2}/.test(normalized)) {
+    try {
+      const decoded = decodeURIComponent(normalized);
+      if (decoded !== normalized) {
+        const decCheck = checkOne(decoded);
+        if (decCheck.ok || decCheck.status === 403) return decCheck;
+      }
+    } catch {}
   }
-  if (!fs.existsSync(resolved)) {
-    return { ok: false, status: 404, error: '文件或目录不存在' };
+
+  const rawTrim = String(rawHint || '').trim();
+  const relSource = rawTrim && !rawTrim.startsWith('/') && !rawTrim.startsWith('~/') && !/^file:\/\//i.test(rawTrim)
+    ? rawTrim
+    : (!targetRaw.trim().startsWith('/') && !targetRaw.trim().startsWith('~/') && !/^file:\/\//i.test(targetRaw.trim()) ? targetRaw.trim() : '');
+  const rel = relSource.replace(/^\.\//, '');
+  if (rel && !rel.includes('..')) {
+    const bases = [];
+    if (fromPath) {
+      const fp = normalizeRaw(fromPath);
+      if (fp) bases.push(path.dirname(path.resolve(fp)));
+    }
+    if (cwd) bases.push(path.resolve(normalizeRaw(cwd)));
+    bases.push('/storage/emulated/0/AI相关文档', HOME, path.join(HOME, 'workspace'), path.join(HOME, '.gemini', 'config'), path.join(HOME, '.config', 'opencode'));
+    const seen = new Set();
+    for (const base of bases) {
+      if (!base || seen.has(base)) continue;
+      seen.add(base);
+      const hit = checkOne(path.join(base, rel));
+      if (hit.ok) return hit;
+    }
   }
-  const stat = fs.statSync(resolved);
-  const isDir = stat.isDirectory();
-  if (isDir && !allowDir) {
-    return { ok: false, status: 403, error: '目标为目录，不可按文件读取' };
-  }
-  return { ok: true, resolved, isDir, stat };
+  return first;
 }
 
 function resolveSafeArtifactPath(sid, file) {
@@ -2251,12 +2930,14 @@ function streamRawFile(res, filePath, stat, download = false) {
     headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(fname)}`;
   }
   res.writeHead(200, headers);
-  fs.createReadStream(filePath).pipe(res);
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => { try { res.destroy(); } catch {} });
+  stream.pipe(res);
 }
 
-function runCmdCapture(bin, args, timeout = 5000) {
+function runCmdCapture(bin, args, timeout = 5000, maxBuffer = 64 * 1024) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout, maxBuffer: 64 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout, maxBuffer }, (err, stdout, stderr) => {
       const out = `${stdout || ''}\n${stderr || ''}`.trim();
       const hasAndroidErr = /(?:^|\n)\s*(?:Error:|Exception|Permission Denial|java\.lang\.|Activity not started|unable to resolve|does not exist|not allowed|blocked)/i.test(out);
       if (err || hasAndroidErr) {
@@ -2312,9 +2993,18 @@ async function openPathExternally(targetPath, isDir, mode) {
 }
 
 // ---- HTTP + WS 服务 ----
-const httpServer = http.createServer(async (req, res) => {
-  const urlObj = new URL(req.url || '/', 'http://127.0.0.1:' + WEB_PORT);
-  const pathname = decodeURIComponent(urlObj.pathname);
+async function handleHttpRequest(req, res) {
+  let urlObj;
+  let pathname;
+  try {
+    urlObj = new URL(req.url || '/', 'http://127.0.0.1:' + WEB_PORT);
+    pathname = decodeURIComponent(urlObj.pathname);
+  } catch {
+    return sendJson(res, 400, { ok: false, error: '非法请求路径或 URL 编码' });
+  }
+  if (!isTrustedRequest(req, pathname.startsWith('/api/'), req.method === 'POST')) {
+    return sendJson(res, 403, { ok: false, error: '拒绝非本地来源请求' });
+  }
 
   if (pathname === '/health') {
     let activeTurns = 0;
@@ -2360,12 +3050,270 @@ const httpServer = http.createServer(async (req, res) => {
       uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       defaultWorkspace: DEFAULT_WORKSPACE,
       autoCompact: {
-        enabled: AUTO_COMPACT_ENABLED,
-        thresholdTokens: AUTO_COMPACT_TOKENS,
+        enabled: compactConfig.enabled,
+        thresholdPct: compactConfig.thresholdPct,
         warmWindowSec: Math.round(AUTO_COMPACT_WARM_MS / 1000),
         inFlightCount: Array.from(autoCompactState.values()).filter((x) => x.inFlight).length,
+        queuedCompactCount: queuedCompacts.size,
+        capabilities: { pctAutoCompact: true, queuedCompact: true },
       },
+      translate: translator.getStatus(),
     });
+  }
+
+  // ---- 桌面级偏好 / 权限中心 / 定制中心 ----
+  if (pathname === '/api/prefs') {
+    if (req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, prefs: prefsStore.savePrefs(body || {}) });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message });
+      }
+    }
+    return sendJson(res, 200, { ok: true, prefs: prefsStore.getPrefs() });
+  }
+
+  if (pathname === '/api/permissions/evaluate' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const verdict = prefsStore.evaluatePermission(body?.toolCall || body || {});
+      return sendJson(res, 200, { ok: true, verdict });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/permissions/audit') {
+    const limit = Math.max(1, Math.min(100, Number(urlObj.searchParams.get('limit') || 30)));
+    return sendJson(res, 200, { ok: true, items: prefsStore.recentAudit(limit) });
+  }
+
+  if (pathname === '/api/customizations') {
+    const cwd = urlObj.searchParams.get('cwd') || DEFAULT_WORKSPACE;
+    try {
+      const data = prefsStore.readCustomizations(isAllowedDir(cwd) && fs.existsSync(cwd) ? cwd : DEFAULT_WORKSPACE);
+      return sendJson(res, 200, data);
+    } catch (e) {
+      return sendJson(res, 500, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/customizations/mcp' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = prefsStore.updateMcpServer({
+        cwd: isAllowedDir(body?.cwd) && fs.existsSync(body.cwd) ? body.cwd : DEFAULT_WORKSPACE,
+        scope: body?.scope === 'workspace' ? 'workspace' : 'global',
+        name: body?.name,
+        config: body?.config,
+        remove: Boolean(body?.remove),
+        toggle: Boolean(body?.toggle),
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/customizations/rule' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = prefsStore.saveRuleFile({
+        cwd: isAllowedDir(body?.cwd) && fs.existsSync(body.cwd) ? body.cwd : DEFAULT_WORKSPACE,
+        file: body?.file,
+        content: body?.content,
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/customizations/agent' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = prefsStore.saveCustomAgent({
+        cwd: isAllowedDir(body?.cwd) && fs.existsSync(body.cwd) ? body.cwd : DEFAULT_WORKSPACE,
+        scope: body?.scope === 'workspace' ? 'workspace' : 'user',
+        name: body?.name,
+        description: body?.description,
+        content: body?.content,
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/desktop-parity') {
+    try {
+      const file = path.join(HOME, 'agent-ui/desktop-parity/desktop-settings.json');
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return sendJson(res, 200, {
+        ok: true,
+        generatedAt: raw.generatedAt,
+        desktopVersion: raw.desktopVersion,
+        screens: (raw.settingsNav || []).map((x) => ({
+          screen: x.screen,
+          sections: (x.sections || []).map((s) => ({ title: s.title, count: (s.settings || []).length })),
+        })),
+        settingCount: (raw.settings || []).length,
+        preferenceKeyCount: Object.keys(raw.preferenceKeys || {}).length,
+        source: raw.source,
+      });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: '桌面端目录尚未生成：' + e.message });
+    }
+  }
+
+  if (pathname === '/api/system/update' && req.method === 'POST') {
+    try {
+      const r = await runCmdCapture(AGY_BIN, ['update'], 120000, 512 * 1024);
+      return sendJson(res, r.ok ? 200 : 500, { ok: r.ok, output: String(r.output || '').slice(0, 8000) });
+    } catch (e) {
+      return sendJson(res, 500, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/system/info') {
+    let agyVersion = '';
+    try {
+      const out = await runCmdCapture(AGY_BIN, ['--version'], 5000);
+      agyVersion = String(out.output || '').trim().split('\n').filter((l) => /^\d+\.\d+/.test(l)).pop() || '';
+    } catch {}
+    return sendJson(res, 200, {
+      ok: true,
+      bridge: { pid: process.pid, uptimeSec: Math.round((Date.now() - startedAt) / 1000), restarts },
+      agyVersion,
+      ...prefsStore.getSystemInfo(),
+    });
+  }
+
+  if (pathname === '/api/translate/config') {
+    if (req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const saved = translator.saveConfig(body);
+        return sendJson(res, 200, { ok: true, config: saved, status: translator.getStatus() });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message });
+      }
+    }
+    return sendJson(res, 200, { ok: true, config: translator.getConfig(), status: translator.getStatus() });
+  }
+
+  if (pathname === '/api/translate/think' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = await translator.translateSingle({
+        text: body?.text || '',
+        kind: body?.kind || 'think',
+        sessionId: typeof body?.sessionId === 'string' ? body.sessionId : '',
+        live: Boolean(body?.live),
+        cacheOnly: Boolean(body?.cacheOnly),
+        priority: Number(body?.priority ?? 8) || 8,
+        broadcastOnDone: Boolean(body?.broadcast),
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/translate/pause' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = translator.cancelQueued({
+        sessionId: typeof body?.sessionId === 'string' ? body.sessionId : '',
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/translate/batch' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = translator.translateBatch({
+        items: Array.isArray(body?.items) ? body.items : [],
+        sessionId: typeof body?.sessionId === 'string' ? body.sessionId : '',
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/translate/stream' && req.method === 'POST') {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+    const ac = new AbortController();
+    const abortOnDisconnect = () => {
+      if (!res.writableEnded && !ac.signal.aborted) ac.abort();
+    };
+    res.on('close', abortOnDisconnect);
+    if (res.destroyed || req.socket?.destroyed) abortOnDisconnect();
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const writeEvent = (obj) => {
+      if (res.writableEnded || res.destroyed) return;
+      try { res.write(JSON.stringify(obj) + '\n'); } catch {}
+    };
+    try {
+      const r = await translator.streamTranslateSegment({
+        text: body?.text || '',
+        contextZh: typeof body?.contextZh === 'string' ? body.contextZh : '',
+        sessionId: typeof body?.sessionId === 'string' ? body.sessionId : '',
+        signal: ac.signal,
+        onDelta: (delta) => writeEvent({ delta }),
+      });
+      writeEvent({ done: true, ...r });
+    } catch (e) {
+      writeEvent({ done: true, ok: false, error: e.message });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+    return;
+  }
+
+  if (pathname === '/api/translate/cache-put' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const r = translator.saveFinalizedTranslation({
+        kind: body?.kind || 'think',
+        text: body?.text || '',
+        translation: body?.translation || '',
+        latencyMs: Number(body?.latencyMs || 0),
+        sessionId: typeof body?.sessionId === 'string' ? body.sessionId : '',
+        broadcastOnDone: false,
+      });
+      return sendJson(res, 200, r);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  if (pathname === '/api/compact/config') {
+    if (req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const saved = saveCompactConfig(body);
+        return sendJson(res, 200, { ok: true, config: saved });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e.message });
+      }
+    }
+    return sendJson(res, 200, { ok: true, config: compactConfig });
   }
 
   if (pathname === '/api/notify/config') {
@@ -2426,14 +3374,9 @@ const httpServer = http.createServer(async (req, res) => {
     if (busyTotal > 0 && !force) {
       return sendJson(res, 409, { ok: false, busyTotal, error: `仍有 ${busyTotal} 个进行中任务，请先等待完成或确认强制重启` });
     }
-    const restartCandidates = [
-      process.env.AGY_RESTART_SCRIPT,
-      path.join(SCRIPT_DIR, 'scripts/antigravity-mobile'),
-      path.join(HOME, 'bin/agy-acp-ui'),
-    ].filter(Boolean);
-    const restartScript = restartCandidates.find((p) => fs.existsSync(p));
-    if (!restartScript) {
-      return sendJson(res, 404, { ok: false, error: '未找到重启脚本（请确认 scripts/antigravity-mobile 存在）' });
+    const restartScript = path.join(HOME, 'bin/agy-acp-ui');
+    if (!fs.existsSync(restartScript)) {
+      return sendJson(res, 404, { ok: false, error: '未找到 ~/bin/agy-acp-ui 重启脚本' });
     }
     sendJson(res, 200, { ok: true, message: '正在重启 ACP 桥接服务…' });
     setTimeout(() => {
@@ -2471,16 +3414,22 @@ const httpServer = http.createServer(async (req, res) => {
     const sid = urlObj.searchParams.get('sessionId') || '';
     const afterSeq = Number(urlObj.searchParams.get('afterSeq') ?? urlObj.searchParams.get('since') ?? 0) || 0;
     const t = sessionTurns.get(sid);
-    const bg = sid ? getSessionBgState(sid) : { bgWaiting: false, bgRunning: false, bgTaskCount: 0, tasks: [], dbRunning: false };
+    const bg = sid ? getSessionBgState(sid, true) : { bgWaiting: false, bgRunning: false, reactiveActive: false, bgTaskCount: 0, tasks: [], dbRunning: false };
+    const agyPid = agy?.pid || null;
+    const sessionKnown = Boolean(sid && acpKnownSessions.has(sid));
     if (!t) {
       return sendJson(res, 200, {
         ok: true,
         found: Boolean(bg.bgWaiting || bg.bgRunning),
+        agyPid,
+        sessionKnown,
         turnId: '',
         busy: Boolean(bg.bgRunning),
         promptBusy: false,
         bgWaiting: bg.bgWaiting,
         bgRunning: bg.bgRunning,
+        reactiveActive: bg.reactiveActive,
+        dbRunning: bg.dbRunning,
         bgTaskCount: bg.bgTaskCount,
         bgTasks: bg.tasks,
         lastReactiveAt: 0,
@@ -2497,11 +3446,15 @@ const httpServer = http.createServer(async (req, res) => {
     return sendJson(res, 200, {
       ok: true,
       found: true,
+      agyPid,
+      sessionKnown,
       turnId: t.turnId || '',
       busy: Boolean(t.busy || bg.bgRunning),
       promptBusy: Boolean(t.busy),
       bgWaiting: bg.bgWaiting,
       bgRunning: bg.bgRunning,
+      reactiveActive: bg.reactiveActive,
+      dbRunning: bg.dbRunning,
       bgTaskCount: bg.bgTaskCount,
       bgTasks: bg.tasks,
       startedAt: t.startedAt,
@@ -2549,6 +3502,9 @@ const httpServer = http.createServer(async (req, res) => {
         // 兼容尚未 git add 的新文件
         const target = path.resolve(cwd, file);
         if (target.startsWith(path.resolve(cwd) + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()) {
+          if (fs.statSync(target).size > MAX_TEXT_READ_BYTES) {
+            return sendJson(res, 413, { ok: false, error: '文件过大，请用原文件打开' });
+          }
           const content = fs.readFileSync(target, 'utf8').slice(0, 80000);
           diff = '--- /dev/null\n+++ b/' + file + '\n@@ -0,0 +1 @@\n' +
             content.split('\n').map((l) => '+' + l).join('\n');
@@ -2560,7 +3516,12 @@ const httpServer = http.createServer(async (req, res) => {
 
   if (pathname === '/api/workspace/read') {
     const targetRaw = urlObj.searchParams.get('path') || '';
-    const check = resolveSafeWorkspacePath(targetRaw, { allowDir: false });
+    const check = resolveSafeWorkspacePath(targetRaw, {
+      allowDir: false,
+      rawHint: urlObj.searchParams.get('raw') || '',
+      fromPath: urlObj.searchParams.get('from') || '',
+      cwd: urlObj.searchParams.get('cwd') || '',
+    });
     if (!check.ok) {
       return sendJson(res, check.status, { ok: false, error: check.error });
     }
@@ -2576,6 +3537,9 @@ const httpServer = http.createServer(async (req, res) => {
         rawUrl: `/api/workspace/raw?path=${encodeURIComponent(check.resolved)}`,
       });
     }
+    if (check.stat.size > MAX_TEXT_READ_BYTES) {
+      return sendJson(res, 413, { ok: false, error: '文件过大，请用原文件打开' });
+    }
     const content = fs.readFileSync(check.resolved, 'utf8').slice(0, 120000);
     return sendJson(res, 200, { ok: true, path: check.resolved, size: check.stat.size, content });
   }
@@ -2583,7 +3547,12 @@ const httpServer = http.createServer(async (req, res) => {
   if (pathname === '/api/workspace/raw') {
     const targetRaw = urlObj.searchParams.get('path') || '';
     const download = urlObj.searchParams.get('download') === '1';
-    const check = resolveSafeWorkspacePath(targetRaw, { allowDir: false });
+    const check = resolveSafeWorkspacePath(targetRaw, {
+      allowDir: false,
+      rawHint: urlObj.searchParams.get('raw') || '',
+      fromPath: urlObj.searchParams.get('from') || '',
+      cwd: urlObj.searchParams.get('cwd') || '',
+    });
     if (!check.ok) {
       return sendJson(res, check.status, { ok: false, error: check.error });
     }
@@ -2633,6 +3602,9 @@ const httpServer = http.createServer(async (req, res) => {
         rawUrl: `/api/artifact/raw?sessionId=${encodeURIComponent(sid)}&file=${encodeURIComponent(file)}`,
       });
     }
+    if (check.stat.size > MAX_TEXT_READ_BYTES) {
+      return sendJson(res, 413, { ok: false, error: '文件过大，请用原文件打开' });
+    }
     const content = fs.readFileSync(check.resolved, 'utf8').slice(0, 120000);
     return sendJson(res, 200, { ok: true, file, path: check.resolved, size: check.stat.size, content });
   }
@@ -2663,7 +3635,19 @@ const httpServer = http.createServer(async (req, res) => {
     headers['Cache-Control'] = 'no-cache';
   }
   res.writeHead(200, headers);
-  fs.createReadStream(file).pipe(res);
+  const stream = fs.createReadStream(file);
+  stream.on('error', () => { try { res.destroy(); } catch {} });
+  stream.pipe(res);
+}
+
+const httpServer = http.createServer((req, res) => {
+  handleHttpRequest(req, res).catch((e) => {
+    log('HTTP 请求处理异常:', e && e.stack ? e.stack : e);
+    try {
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: '服务端内部错误' });
+      else res.destroy();
+    } catch {}
+  });
 });
 
 function attachWsHandlers(ws, label) {
@@ -2674,28 +3658,94 @@ function attachWsHandlers(ws, label) {
   ws.on('pong', () => { ws.missedPongs = 0; ws.lastSeenAt = Date.now(); });
   clients.add(ws);
   log(label + '，当前 ' + clients.size + ' 个');
+  ws._msgChain = Promise.resolve();
   ws.on('message', (data) => {
     ws.missedPongs = 0;
     ws.lastSeenAt = Date.now();
     const text = data.toString('utf8').trim();
     if (!text) return;
-    for (const line of splitJsonLines(text)) {
-      const info = recordIncomingLine(line, ws);
-      if (!info.forward) {
-        if (!info.silent && ws.readyState === 1) {
-          ws.send(JSON.stringify({ jsonrpc: '2.0', id: info.pingId, method: 'agy/pong' }));
+    ws._msgChain = ws._msgChain.then(async () => {
+      for (const line of splitJsonLines(text)) {
+        let msgObj = null;
+        try { msgObj = JSON.parse(line); } catch {}
+        const method = msgObj && typeof msgObj.method === 'string' ? msgObj.method : '';
+        const targetSid = msgObj?.params?.sessionId ? String(msgObj.params.sessionId) : '';
+        // agy 不可写时直接回错误，绝不能先登记 busy/pendingPrompts（否则前端永久卡在“输入中”）
+        const localOnlyMethod = method === 'agy/ping' || method === 'agy/client_state'
+          || method === 'agy/queue_compact' || method === 'agy/cancel_queued_compact';
+        if (!localOnlyMethod && (!agy || !agy.stdin || !agy.stdin.writable)) {
+          if (msgObj && msgObj.id != null && ws.readyState === 1) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msgObj.id, error: { code: -32000, message: 'agy 未运行，请稍后重试' } }));
+          }
+          log('agy 未运行，已拒绝一条请求');
+          continue;
         }
-        continue;
+        // 目标会话尚未在当前 agy acp 进程加载时，桥接层先静默 session/load 再转发请求，彻底消除 Session not found
+        if (method === 'session/load' && targetSid && internalLoadingSessions.has(targetSid)) {
+          try { await internalLoadingSessions.get(targetSid).promise; } catch {}
+        } else if (
+          targetSid &&
+          !acpKnownSessions.has(targetSid) &&
+          (method === 'session/prompt' || method === 'session/set_config_option' || method === 'session/set_mode')
+        ) {
+          try {
+            await ensureBridgeSessionLoaded(targetSid);
+          } catch (loadErr) {
+            log('自动恢复会话失败:', loadErr.message);
+            if (msgObj && msgObj.id != null && ws.readyState === 1) {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: msgObj.id, error: { code: -32000, message: '恢复会话失败: ' + loadErr.message } }));
+            }
+            continue;
+          }
+        }
+        const info = recordIncomingLine(line, ws);
+        if (!info.forward) {
+          if (!info.silent && ws.readyState === 1) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: info.pingId, method: 'agy/pong' }));
+          }
+          continue;
+        }
+        try {
+          agy.stdin.write(line + '\n');
+        } catch (e) {
+          log('写入 agy stdin 失败:', e.message);
+          if (msgObj && msgObj.id != null) {
+            const sid = pendingPrompts.get(msgObj.id);
+            if (sid) {
+              pendingPrompts.delete(msgObj.id);
+              const t = sessionTurns.get(sid);
+              if (t) {
+                if (t.activePromptIds) t.activePromptIds.delete(msgObj.id);
+                if (!t.activePromptIds || t.activePromptIds.size === 0) {
+                  t.busy = false;
+                  t.completedAt = Date.now();
+                  t.error = '写入 agy 失败：' + e.message;
+                }
+              }
+            }
+            if (ws.readyState === 1) {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: msgObj.id, error: { code: -32000, message: '写入 agy 失败，请稍后重试' } }));
+            }
+          }
+        }
       }
-      if (agy && agy.stdin.writable) agy.stdin.write(line + '\n');
-      else log('agy 未运行，丢弃一条请求');
-    }
+    }).catch((err) => {
+      log('处理 WS 消息异常:', err?.message || err);
+    });
   });
   ws.on('close', () => { clients.delete(ws); log('客户端断开，当前 ' + clients.size + ' 个'); });
   ws.on('error', () => clients.delete(ws));
 }
 
-const wss = new WebSocketServer({ server: httpServer, path: '/acp' });
+const wss = new WebSocketServer({
+  server: httpServer,
+  path: '/acp',
+  verifyClient: (info, cb) => {
+    if (isTrustedWsRequest(info.req, WS_PORT)) return cb(true);
+    log('拒绝非本地来源 WS 握手: origin=' + String(info.req.headers.origin || '') + ' host=' + String(info.req.headers.host || ''));
+    cb(false, 403, 'Forbidden');
+  },
+});
 wss.on('connection', (ws) => attachWsHandlers(ws, '客户端接入'));
 
 function splitJsonLines(text) {
@@ -2717,7 +3767,14 @@ const wsHttp = http.createServer((req, res) => {
   res.writeHead(426, { 'Content-Type': 'text/plain' });
   res.end('upgrade required');
 });
-const wss2 = new WebSocketServer({ server: wsHttp });
+const wss2 = new WebSocketServer({
+  server: wsHttp,
+  verifyClient: (info, cb) => {
+    if (isTrustedWsRequest(info.req, WS_PORT)) return cb(true);
+    log('拒绝非本地来源 WS 握手(WS 端口): origin=' + String(info.req.headers.origin || '') + ' host=' + String(info.req.headers.host || ''));
+    cb(false, 403, 'Forbidden');
+  },
+});
 wss2.on('connection', (ws) => attachWsHandlers(ws, '客户端接入(WS 端口)'));
 wsHttp.listen(WS_PORT, '127.0.0.1', () => log('ACP WebSocket ws://127.0.0.1:' + WS_PORT));
 
@@ -2735,6 +3792,7 @@ setInterval(() => {
 }, 30000);
 
 function gracefulShutdown() {
+  try { translator.close(); } catch {}
   try { httpServer.close(); } catch {}
   try { wsHttp.close(); } catch {}
   if (agy) {
@@ -2742,5 +3800,11 @@ function gracefulShutdown() {
   }
   process.exit(0);
 }
+process.on('unhandledRejection', (reason) => {
+  log('未处理的 Promise 拒绝（已忽略，进程继续）:', reason && reason.stack ? reason.stack : reason);
+});
+process.on('uncaughtException', (err) => {
+  log('未捕获异常（已忽略，进程继续）:', err && err.stack ? err.stack : err);
+});
 process.on('SIGTERM', gracefulShutdown);
 process.on('SIGINT', gracefulShutdown);

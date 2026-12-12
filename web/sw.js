@@ -1,4 +1,4 @@
-const CACHE = "agy-shell-v24";
+const CACHE = "agy-shell-v65";
 const ASSETS = [
   "/",
   "/index.html",
@@ -7,14 +7,21 @@ const ASSETS = [
   "/css/chat.css",
   "/css/sheets.css",
   "/css/sidebar.css",
+  "/css/harness.css",
+  "/css/desktop-settings.css",
+  "/css/liquid-glass.css",
   "/js/state.js",
+  "/js/liquid-glass.js",
+  "/js/translate.js",
   "/js/markdown.js",
   "/js/quota.js",
   "/js/chat.js",
   "/js/sidebar.js",
   "/js/modals.js",
+  "/js/settings-desktop.js",
   "/js/acp.js",
   "/js/main.js",
+  "/js/harness.js",
   "/manifest.webmanifest",
   "/icon.svg",
   "/icon-192.png",

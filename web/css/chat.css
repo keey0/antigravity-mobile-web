@@ -185,11 +185,63 @@
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-2);
-  max-height: 300px;
+  max-height: 340px;
   overflow-y: auto;
+  white-space: normal;
+  animation: think-reveal .2s var(--ease-sheet);
+}
+.think-body-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--border-2);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-3);
+}
+.think-body-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.think-raw-btn {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-2);
+  background: var(--glass-bg-chip);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.think-raw-btn:hover { background: var(--glass-bg-chip-active); color: var(--text-1); }
+.think-body-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  animation: think-reveal .2s var(--ease-sheet);
+}
+.think-body-text.is-zh-streaming::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--accent);
+  border-radius: 1px;
+  animation: zh-caret-blink 1s steps(1, end) infinite;
+}
+@keyframes zh-caret-blink {
+  0%, 50% { opacity: 1; }
+  51%, 100% { opacity: 0; }
+}
+.thinking-wrap.is-translating .think-preview {
+  color: var(--text-3);
+  font-style: italic;
 }
 .thinking-wrap.is-running .think-body { border-left-color: var(--accent); }
 .thinking-wrap.is-open .think-body { display: block; }
@@ -879,3 +931,487 @@ body.code-wrap pre.codebody {
   transition: transform .34s var(--ease-spring), background-color .16s;
 }
 .viewer-act:active, .viewer-done:active { transform: scale(.92); background: rgba(255, 255, 255, .22); }
+
+/* ---------- Unified Process Showcase Card (Thought Stream + Live Action Ribbon) ---------- */
+.proc-card {
+  position: relative;
+  margin: 4px 0 8px;
+  border-radius: 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-1);
+  box-shadow: var(--rim-top), var(--shadow-xs);
+  overflow: hidden;
+  transition: border-color .24s ease, box-shadow .24s ease;
+}
+.proc-card.is-running {
+  border-color: var(--accent-line);
+  box-shadow: var(--rim-top), 0 4px 18px -6px rgba(0, 0, 0, .35);
+}
+.proc-card.is-running::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -50%;
+  width: 200%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  animation: proc-bar-glide 2.2s linear infinite;
+  opacity: .75;
+  will-change: transform;
+  pointer-events: none;
+}
+.proc-card.has-err {
+  border-color: var(--err-line);
+}
+.proc-card.is-tools-only {
+  border-radius: 12px;
+}
+
+.proc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 7px 11px 7px 12px;
+  cursor: default;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .15s ease;
+}
+.proc-card.has-tools .proc-header {
+  cursor: pointer;
+}
+.proc-card.has-tools .proc-header:active {
+  background: var(--fill-subtle);
+}
+.proc-status-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.proc-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  transition: background-color .2s ease;
+}
+.proc-card.is-running .proc-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+  animation: proc-pulse 1.8s ease-out infinite;
+  will-change: transform, opacity;
+}
+.proc-card.has-err .proc-dot {
+  background: var(--err);
+}
+.proc-act-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  transition: color .2s ease;
+}
+.proc-card[data-tone="think"] .proc-act-ico { color: var(--accent); }
+.proc-card[data-tone="bash"] .proc-act-ico { color: var(--tone-bash); }
+.proc-card[data-tone="read"] .proc-act-ico { color: var(--tone-read); }
+.proc-card[data-tone="write"] .proc-act-ico { color: var(--tone-write); }
+.proc-card[data-tone="search"] .proc-act-ico { color: var(--tone-search); }
+.proc-card[data-tone="web"] .proc-act-ico { color: var(--tone-web); }
+.proc-card[data-tone="glob"] .proc-act-ico { color: var(--tone-glob); }
+.proc-card[data-tone="err"] .proc-act-ico { color: var(--err); }
+.proc-card[data-tone="done"] .proc-act-ico { color: var(--ok); }
+
+.proc-ticker {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.proc-status-text {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proc-card.is-running .proc-status-text {
+  color: var(--text-1);
+}
+.proc-status-text.is-swap {
+  animation: proc-ticker-in .22s var(--ease-sheet);
+}
+
+.proc-status-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.proc-dur {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.proc-tools-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-1);
+  background: var(--glass-bg-chip);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.proc-tools-btn:hover {
+  background: var(--glass-bg-chip-active);
+  color: var(--text-1);
+  border-color: var(--border-2);
+}
+.proc-tools-chev {
+  display: inline-flex;
+  transition: transform .22s var(--ease-sheet);
+}
+.proc-tools-btn.is-open .proc-tools-chev {
+  transform: rotate(180deg);
+}
+.proc-tools-btn.is-open {
+  background: var(--accent-soft-solid);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+/* Thought Showcase Window (Always Scrollable) */
+.proc-thoughts-wrap {
+  border-top: 1px solid var(--border-1);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .015) 0%, transparent 100%);
+}
+.proc-thoughts-stage {
+  position: relative;
+}
+.proc-thoughts-viewport {
+  max-height: 184px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 10px 12px 12px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-2) transparent;
+  transition: max-height .28s var(--ease-sheet);
+}
+.proc-thoughts-viewport::-webkit-scrollbar {
+  width: 4px;
+}
+.proc-thoughts-viewport::-webkit-scrollbar-button {
+  display: none;
+}
+.proc-thoughts-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+.proc-thoughts-viewport::-webkit-scrollbar-thumb {
+  background: var(--border-2);
+  border-radius: 999px;
+}
+.proc-thoughts-viewport::-webkit-scrollbar-thumb:hover {
+  background: var(--border-3);
+}
+.proc-card.is-running .proc-thoughts-viewport {
+  max-height: 228px;
+}
+.proc-card.is-expanded .proc-thoughts-viewport {
+  max-height: none;
+  overflow: visible;
+  padding-bottom: 11px;
+}
+.proc-thoughts-viewport.can-scroll-down {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 26px), transparent 100%);
+}
+.proc-thoughts-viewport.can-scroll-up {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18px, #000 100%);
+}
+.proc-thoughts-viewport.can-scroll-up.can-scroll-down {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16px, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16px, #000 calc(100% - 24px), transparent 100%);
+}
+.proc-jump-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line);
+  background: var(--surface-2);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .24);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity .18s ease, transform .22s var(--ease-sheet), background-color .15s ease;
+}
+.proc-jump-btn.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.proc-jump-btn:active {
+  transform: scale(.94);
+}
+
+.proc-thoughts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.proc-thought-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  animation: proc-step-in .24s var(--ease-sheet);
+}
+.proc-thoughts-list.is-multi .proc-thought-step {
+  gap: 10px;
+}
+.proc-step-rail {
+  display: none;
+  flex: none;
+  width: 9px;
+  justify-content: center;
+  padding-top: 7px;
+  position: relative;
+}
+.proc-thoughts-list.is-multi .proc-step-rail {
+  display: flex;
+}
+.proc-thoughts-list.is-multi .proc-thought-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 16px;
+  bottom: -14px;
+  width: 1px;
+  background: var(--border-2);
+}
+.proc-step-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-3);
+  transition: background-color .2s ease, box-shadow .2s ease;
+}
+.proc-thought-step.is-active .proc-step-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft-solid);
+}
+.proc-step-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.proc-step-text {
+  width: 100%;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-1);
+  opacity: .88;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proc-step-text.is-placeholder {
+  color: var(--text-3);
+  font-style: italic;
+  font-size: 12.5px;
+  opacity: 1;
+}
+.proc-step-text.is-zh-streaming::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--accent);
+  border-radius: 1px;
+  animation: zh-caret-blink 1s steps(1, end) infinite;
+}
+.proc-skip-marker {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-1);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  vertical-align: baseline;
+}
+.proc-step-skip-divider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 0 1px 19px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+  opacity: .88;
+  user-select: none;
+}
+.proc-step-skip-divider::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: -10px;
+  bottom: -10px;
+  width: 0;
+  border-left: 1px dashed var(--border-2);
+}
+.proc-step-skip-divider::after {
+  content: "";
+  height: 1px;
+  flex: 1 1 auto;
+  background: var(--border-1);
+}
+.proc-bg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.proc-full-tr-btn {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-2);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.proc-full-tr-btn:hover {
+  background: var(--accent-soft-solid);
+  border-color: var(--accent-line);
+}
+.proc-full-tr-btn:active {
+  transform: scale(.96);
+}
+
+.proc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px 7px;
+  border-top: 1px dashed var(--border-1);
+  background: rgba(0, 0, 0, .06);
+}
+.proc-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.proc-scroll-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.proc-tr-meta {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proc-raw-btn {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-2);
+  background: var(--glass-bg-chip);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.proc-raw-btn:hover {
+  background: var(--glass-bg-chip-active);
+  color: var(--text-1);
+}
+
+/* Collapsible Tool Drawer inside Process Card */
+.proc-tools-drawer {
+  border-top: 1px solid var(--border-1);
+  background: var(--surface-sunken);
+  padding: 6px 8px;
+  animation: proc-step-in .2s var(--ease-sheet);
+}
+.proc-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+@keyframes proc-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.28); opacity: .55; }
+}
+@keyframes proc-bar-glide {
+  0% { transform: translate3d(-25%, 0, 0); }
+  100% { transform: translate3d(50%, 0, 0); }
+}
+@keyframes proc-ticker-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes proc-step-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .proc-card.is-running::before,
+  .proc-card.is-running .proc-dot,
+  .proc-status-text.is-swap,
+  .proc-thought-step,
+  .proc-tools-drawer,
+  .proc-step-text.is-zh-streaming::after {
+    animation: none !important;
+  }
+}

@@ -5,37 +5,96 @@ import {
 } from "./state.js";
 import {
   setChatHooks, initChatScroll, addImageFiles, addTextFiles,
-  runFind, stepFind, exportCurrentChatMarkdown
+  runFind, stepFind, exportCurrentChatMarkdown, refreshTimelineTranslations
 } from "./chat.js";
 import {
   setModalActions, applySettings, refreshHeader, renderModelSheet, renderAttachMenu,
   openQuotaModal, renderQuotaView, openSettings, openSettingsCategory, backToSettingsHome,
   renderSettingsSystem, openWorkspaceSidebar, renderSessionFilters, renderSessionsDrawer,
   renderSlashSheet, openImageViewer, syncSettingsUI,
-  renderTelemetryBar, toggleTelemetryPopover, closeTelemetryPopover
+  renderTelemetryBar, toggleTelemetryPopover, closeTelemetryPopover,
+  toggleThoughtMenu, closeThoughtMenu
 } from "./modals.js";
 import {
   initSidebar, setSidebarHooks, openFileInSidebar, openMessageInSidebar, openSidebar
 } from "./sidebar.js";
+import { initHarness, toggleRail } from "./harness.js";
+import { initDesktopSettings, loadDesktopPrefs } from "./settings-desktop.js";
+import { initLiquidGlass, syncLiquidGlassTheme } from "./liquid-glass.js";
 import {
-  connect, wakeReconnect, reportClientVisibility, fetchQuota, fetchWorkspaceEnv, refreshSessionsList,
+  connect, wakeReconnect, handleBackgroundPause, handleForegroundResume, reportClientVisibility, fetchQuota, fetchWorkspaceEnv, refreshSessionsList,
   newSession, loadSession, setConfigOption, sendPrompt, compactSession, stopTurn,
   cancelQueuedPrompt, clearLocalSessionCache, restartBridgeServer,
   updateComposerState, autoResizeInput, hideSuggestMenu, checkSuggestTrigger,
-  syncNotifyConfigToServer, fetchNotifyConfig, sendTestNotification, syncScreenWakeLock
+  syncNotifyConfigToServer, fetchNotifyConfig, sendTestNotification, syncScreenWakeLock,
+  fetchCompactConfig, syncCompactConfigToServer, fetchTranslateConfig, syncTranslateConfigToServer
 } from "./acp.js";
 
-function syncViewport() {
-  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-  if (h > 100) document.documentElement.style.setProperty("--vvh", Math.round(h) + "px");
+initDesktopSettings({
+  applySettings,
+  syncSettingsUI,
+  openQuotaModal,
+  openFileInSidebar,
+  fetchWorkspaceEnv,
+  restartBridge: () => restartBridgeServer(false),
+  exportChat: exportCurrentChatMarkdown,
+  syncScreenWakeLock,
+});
+
+function syncPrefs(patch) {
+  fetch("/api/prefs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch || {}),
+  }).catch(() => {});
+}
+
+let lastVvh = 0;
+let lastCompH = 0;
+let lastTopH = 0;
+let syncVpRaf = 0;
+
+function applyViewportVars() {
+  syncVpRaf = 0;
+  const root = document.documentElement.style;
+  const h = Math.round(window.visualViewport ? window.visualViewport.height : window.innerHeight);
+  if (h > 100 && h !== lastVvh) {
+    lastVvh = h;
+    root.setProperty("--vvh", h + "px");
+  }
   const comp = $("composer");
-  if (comp) document.documentElement.style.setProperty("--composer-h", comp.offsetHeight + "px");
+  if (comp) {
+    const ch = comp.offsetHeight;
+    if (ch > 0 && ch !== lastCompH) {
+      lastCompH = ch;
+      root.setProperty("--composer-h", ch + "px");
+    }
+  }
+  const top = $("topbar");
+  if (top) {
+    const th = top.offsetHeight;
+    if (th > 0 && th !== lastTopH) {
+      lastTopH = th;
+      root.setProperty("--topbar-h", th + "px");
+    }
+  }
+}
+
+function syncViewport() {
+  if (syncVpRaf) return;
+  syncVpRaf = requestAnimationFrame(applyViewportVars);
+}
+if (window.ResizeObserver) {
+  const chromeRo = new ResizeObserver(syncViewport);
+  if ($("composer")) chromeRo.observe($("composer"));
+  if ($("topbar")) chromeRo.observe($("topbar"));
 }
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", syncViewport);
   window.visualViewport.addEventListener("scroll", syncViewport);
 }
 window.addEventListener("resize", syncViewport);
+applyViewportVars();
 window.addEventListener("popstate", () => { closeTopOverlayFromBack(); });
 setBackIntercept((topId) => {
   if (topId === "appearance" && state.settingsTab && state.settingsTab !== "home") {
@@ -126,15 +185,30 @@ function triggerAtMenu() {
 
 // Navigation & Drawer
 $("btnMenu").addEventListener("click", () => {
+  if (document.body.classList.contains("shell-desktop")) {
+    toggleRail();
+    return;
+  }
   renderSessionFilters();
   renderSessionsDrawer();
   openSheet($("sessions"));
   refreshSessionsList();
 });
 $("btnNew").addEventListener("click", () => newSession(settings.defaultCwd));
+$("sessionLoadNew")?.addEventListener("click", () => newSession(settings.defaultCwd));
+$("sessionLoadRetry")?.addEventListener("click", () => {
+  if (state.sessionId) loadSession(state.sessionId, state.sessionCwd, state.sessionTitle);
+  else location.reload();
+});
 $("sessNew").addEventListener("click", () => { closeSheet($("sessions")); newSession(settings.defaultCwd); });
 $("sessRefresh").addEventListener("click", () => refreshSessionsList());
-$("sessClose").addEventListener("click", () => closeSheet($("sessions")));
+$("sessClose").addEventListener("click", () => {
+  if (document.body.classList.contains("shell-desktop")) {
+    toggleRail();
+    return;
+  }
+  closeSheet($("sessions"));
+});
 $("sessSearch").addEventListener("input", renderSessionsDrawer);
 $("sessFilters").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-w]");
@@ -153,53 +227,42 @@ $("sessFind").addEventListener("click", () => {
 });
 $("drawerAccountBtn")?.addEventListener("click", () => { closeSheet($("sessions")); openSettings(); });
 
-// Dedicated Model Pill (Topbar) & Empty Meta Pill
+// Dedicated Model Pill & Thought Pill & Empty Meta Pill
 $("modelPill").addEventListener("click", () => {
+  closeThoughtMenu();
+  closeTelemetryPopover();
   state.modelSheetMode = "session";
   state.modelGroupFilter = "all";
   if ($("modelSearch")) $("modelSearch").value = "";
   renderModelSheet();
   openSheet($("sheet"));
 });
-$("btnSetCurrentDefault")?.addEventListener("click", () => {
-  const mOpt = getConfigOption("model");
-  const tOpt = getConfigOption("thought_level");
-  if (!mOpt?.currentValue) return;
-  const opt = (mOpt.options || []).find((o) => o.value === mOpt.currentValue);
-  settings.defaultModel = mOpt.currentValue;
-  settings.defaultModelName = opt?.name || mOpt.currentValue;
-  if (tOpt?.currentValue) settings.defaultThoughtLevel = tOpt.currentValue;
-  saveSettings();
-  syncSettingsUI();
-  renderModelSheet();
-  toast("已设为新会话默认：" + shortModelName(settings.defaultModelName));
-});
-$("btnClearDefault")?.addEventListener("click", () => {
-  settings.defaultModel = "";
-  settings.defaultModelName = "";
-  settings.defaultThoughtLevel = "";
-  saveSettings();
-  syncSettingsUI();
-  renderModelSheet();
-  toast("已恢复跟随服务端默认模型");
+$("thoughtPill")?.addEventListener("click", () => {
+  closeTelemetryPopover();
+  toggleThoughtMenu();
 });
 $("emptyMetaPill")?.addEventListener("click", () => openQuotaModal());
-$("emptyWsBtn")?.addEventListener("click", () => openWorkspaceSidebar());
-$("emptyModeBtn")?.addEventListener("click", () => openAttachSheet());
 
 // Telemetry Bar & Popover
-$("telStatsBtn")?.addEventListener("click", () => toggleTelemetryPopover("stats", $("telStatsBtn")));
-$("telUsageBtn")?.addEventListener("click", () => toggleTelemetryPopover("usage", $("telUsageBtn")));
-$("telCtxBtn")?.addEventListener("click", () => toggleTelemetryPopover("ctx", $("telCtxBtn")));
+$("telStatsBtn")?.addEventListener("click", () => { closeThoughtMenu(); toggleTelemetryPopover("stats", $("telStatsBtn")); });
+$("telUsageBtn")?.addEventListener("click", () => { closeThoughtMenu(); toggleTelemetryPopover("usage", $("telUsageBtn")); });
+$("telCtxBtn")?.addEventListener("click", () => { closeThoughtMenu(); toggleTelemetryPopover("ctx", $("telCtxBtn")); });
 document.addEventListener("pointerdown", (e) => {
-  const pop = $("telemetryPopover");
-  if (!pop || pop.classList.contains("hidden")) return;
   const t = e.target;
-  if (pop.contains(t) || $("telemetryBar")?.contains(t)) return;
-  closeTelemetryPopover();
+  const pop = $("telemetryPopover");
+  if (pop && !pop.classList.contains("hidden")) {
+    if (!pop.contains(t) && !$("telemetryBar")?.contains(t)) closeTelemetryPopover();
+  }
+  const tMenu = $("thoughtMenu");
+  if (tMenu && !tMenu.classList.contains("hidden")) {
+    if (!tMenu.contains(t) && !$("thoughtPill")?.contains(t)) closeThoughtMenu();
+  }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeTelemetryPopover();
+  if (e.key === "Escape") {
+    closeTelemetryPopover();
+    closeThoughtMenu();
+  }
 });
 
 // Quota Sheet & Viewer
@@ -233,11 +296,12 @@ $("settingsHome")?.addEventListener("click", (e) => {
   if (row) openSettingsCategory(row.getAttribute("data-scat"));
 });
 $("settingsBack")?.addEventListener("click", () => backToSettingsHome());
+$("openPermissionSettings")?.addEventListener("click", () => openSettingsCategory("general"));
 $("appearanceClose")?.addEventListener("click", () => closeSheet($("appearance")));
 $("appearanceDone")?.addEventListener("click", () => closeSheet($("appearance")));
 $("btnSettingsQuotaDetail")?.addEventListener("click", () => { closeSheet($("appearance")); openQuotaModal(); });
 $("btnSettingsExportMd")?.addEventListener("click", () => { closeSheet($("appearance")); exportCurrentChatMarkdown(); });
-$("btnSettingsInfo")?.addEventListener("click", () => toast("Antigravity ACP Web · UI v21"));
+$("btnSettingsInfo")?.addEventListener("click", () => toast("Antigravity ACP Web · UI v22 · 桌面设置中心"));
 function bindSeg(id, key, onChange) {
   const box = $(id);
   if (!box) return;
@@ -250,19 +314,6 @@ function bindSeg(id, key, onChange) {
     if (onChange) onChange(settings[key]);
   });
 }
-bindSeg("artThemeSeg", "theme", (val) => {
-  const paired = {
-    "morandi": "mist-blue",
-    "nordic": "champagne",
-    "liquid-glass": "cobalt",
-    "art-deco": "champagne",
-  }[val];
-  if (paired && settings.accent !== paired) {
-    settings.accent = paired;
-    saveSettings();
-    applySettings();
-  }
-});
 bindSeg("themeSeg", "theme");
 bindSeg("fontSeg", "font");
 bindSeg("densitySeg", "density");
@@ -270,8 +321,49 @@ bindSeg("accentSeg", "accent");
 bindSeg("cwdSeg", "defaultCwd");
 bindSeg("defaultThoughtSeg", "defaultThoughtLevel");
 bindSeg("defaultModeSeg", "defaultMode");
-bindSeg("insertModeSeg", "insertMode", () => updateComposerState());
+bindSeg("insertModeSeg", "insertMode", () => {
+  updateComposerState();
+  syncPrefs({ queuedMessages: settings.insertMode === "direct" ? "immediate" : "queue" });
+});
 bindSeg("enterSendSeg", "enterToSend");
+bindSeg("autoCompactPctSeg", "autoCompactPct", () => {
+  settings.autoCompactPct = Math.min(95, Math.max(15, Math.round(Number(settings.autoCompactPct) || 45)));
+  saveSettings();
+  syncSettingsUI();
+  syncCompactConfigToServer();
+});
+
+function applyCustomCompactPct() {
+  const inp = $("customAutoCompactPctInput");
+  if (!inp) return;
+  const n = Math.round(Number(inp.value));
+  if (!Number.isFinite(n) || n < 15 || n > 95) {
+    toast("请输入 15–95 之间的百分比", "warn");
+    return;
+  }
+  settings.autoCompactPct = n;
+  inp.value = "";
+  saveSettings();
+  applySettings();
+  syncSettingsUI();
+  syncCompactConfigToServer();
+  toast(`自动压缩阈值已设为 ${n}%`);
+}
+$("btnSetCustomCompactPct")?.addEventListener("click", applyCustomCompactPct);
+$("customAutoCompactPctInput")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    applyCustomCompactPct();
+  }
+});
+
+$("autoCompactToggle")?.addEventListener("click", () => {
+  settings.autoCompact = settings.autoCompact === false;
+  saveSettings();
+  applySettings();
+  syncSettingsUI();
+  syncCompactConfigToServer();
+});
 
 $("btnAddCustomCwd")?.addEventListener("click", async () => {
   const inp = $("customCwdInput");
@@ -319,6 +411,7 @@ function bindSwitch(id, key) {
     settings[key] = settings[key] === false ? true : !settings[key];
     saveSettings();
     applySettings();
+    if (key === "expandThinking") syncPrefs({ verboseAgentChat: settings[key] });
   });
 }
 bindSwitch("bootRestoreToggle", "bootRestore");
@@ -326,8 +419,21 @@ bindSwitch("autoApproveToggle", "autoApprove");
 bindSwitch("hapticsToggle", "haptics");
 bindSwitch("wrapToggle", "wrap");
 bindSwitch("expandThinkingToggle", "expandThinking");
+$("translateThinkingToggle")?.addEventListener("click", () => {
+  settings.translateThinking = settings.translateThinking === false;
+  saveSettings();
+  applySettings();
+  syncTranslateConfigToServer();
+  refreshTimelineTranslations();
+});
+$("translateToolsToggle")?.addEventListener("click", () => {
+  settings.translateTools = settings.translateTools === false;
+  saveSettings();
+  applySettings();
+  syncTranslateConfigToServer();
+  refreshTimelineTranslations();
+});
 bindSwitch("collapseToolsToggle", "autoCollapseTools");
-bindSwitch("liquidGlassToggle", "liquidGlass");
 bindSwitch("motionEffectsToggle", "motionEffects");
 
 $("btnRestartBridgeFromGeneral")?.addEventListener("click", () => restartBridgeServer(false));
@@ -336,6 +442,7 @@ $("btnResetSettings")?.addEventListener("click", () => {
   if (!window.confirm("确定恢复所有外观、对话和通知偏好为默认值吗？")) return;
   resetSettingsToDefault();
   applySettings();
+  syncCompactConfigToServer();
   toast("已恢复默认设置");
 });
 
@@ -389,6 +496,7 @@ $("screenWakeLockToggle")?.addEventListener("click", () => {
   settings.screenWakeLock = !settings.screenWakeLock;
   saveSettings();
   applySettings();
+  syncPrefs({ keepAwake: settings.screenWakeLock });
   syncScreenWakeLock();
   if (settings.screenWakeLock && !("wakeLock" in navigator)) {
     toast("当前浏览器不支持 Screen Wake Lock，仍由 Termux 保活锁守护", "warn");
@@ -403,11 +511,12 @@ $("btnTestNotify")?.addEventListener("click", () => sendTestNotification());
 
 // Unified '+' Menu (Attachments + Extended Actions)
 function openAttachSheet() {
+  closeThoughtMenu();
+  closeTelemetryPopover();
   renderAttachMenu();
   openAnimatedLayer($("attachSheet"));
 }
 $("attach").addEventListener("click", openAttachSheet);
-$("btnQuickSlash")?.addEventListener("click", openSlashSheet);
 const closeAttach = () => closeAnimatedLayer($("attachSheet"), 220);
 $("asheetClose").addEventListener("click", closeAttach);
 $("attachSheet").querySelector(".ap-scrim").addEventListener("click", closeAttach);
@@ -432,6 +541,27 @@ $("slashSearch")?.addEventListener("input", renderSlashSheet);
 $("imgViewerClose").addEventListener("click", () => closeAnimatedLayer($("imgViewer"), 240));
 $("imgViewerDone").addEventListener("click", () => closeAnimatedLayer($("imgViewer"), 240));
 $("connRetry").addEventListener("click", () => connect(true));
+$("connWake")?.addEventListener("click", () => {
+  const cbt = $("connBanner")?.querySelector(".cbtext");
+  if (cbt) cbt.textContent = "正在唤醒后台服务，就绪后自动重连…";
+  let tries = 0;
+  const poll = setInterval(() => {
+    tries++;
+    if (tries > 15 || document.hidden) {
+      if (tries > 15) clearInterval(poll);
+      return;
+    }
+    fetch("/health", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h) => {
+        if (h?.ok) {
+          clearInterval(poll);
+          connect(true);
+        }
+      })
+      .catch(() => {});
+  }, 1200);
+});
 
 $("findInput").addEventListener("input", runFind);
 $("findPrev").addEventListener("click", () => stepFind(-1));
@@ -467,6 +597,9 @@ $("input").addEventListener("input", () => {
   clearTimeout(draftSaveTimer);
   draftSaveTimer = setTimeout(() => saveDraft(state.sessionId, $("input").value), 250);
 });
+$("input").addEventListener("compositionend", () => { autoResizeInput(); updateComposerState(); });
+$("input").addEventListener("change", () => { autoResizeInput(); updateComposerState(); });
+$("input").addEventListener("focus", () => { updateComposerState(); });
 $("input").addEventListener("keydown", (e) => {
   if (e.key === "Escape") hideSuggestMenu();
   const mode = settings.enterToSend || "auto";
@@ -498,13 +631,20 @@ document.addEventListener("drop", (e) => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  reportClientVisibility(document.visibilityState === "visible");
+  const vis = document.visibilityState === "visible";
+  reportClientVisibility(vis);
   syncScreenWakeLock();
-  if (document.visibilityState === "visible") wakeReconnect();
+  if (vis) handleForegroundResume();
+  else handleBackgroundPause();
+});
+window.addEventListener("pagehide", () => {
+  reportClientVisibility(false);
+  handleBackgroundPause();
 });
 window.addEventListener("pageshow", () => {
-  reportClientVisibility(true);
-  wakeReconnect();
+  const vis = document.visibilityState === "visible";
+  reportClientVisibility(vis);
+  if (vis) handleForegroundResume();
 });
 window.addEventListener("focus", () => {
   reportClientVisibility(true);
@@ -517,6 +657,9 @@ window.addEventListener("online", wakeReconnect);
 
 window.matchMedia?.("(prefers-color-scheme: light)")?.addEventListener?.("change", () => {
   if (settings.theme === "auto") applySettings();
+});
+window.matchMedia?.("(max-width: 520px)")?.addEventListener?.("change", () => {
+  renderTelemetryBar();
 });
 
 setInterval(() => {
@@ -532,6 +675,8 @@ if ("serviceWorker" in navigator) {
 }
 
 initSidebar();
+initHarness();
+initLiquidGlass();
 initChatScroll();
 applySettings();
 refreshHeader();
@@ -539,7 +684,10 @@ renderTelemetryBar();
 syncViewport();
 fetchQuota(false);
 fetchNotifyConfig();
+fetchCompactConfig();
+fetchTranslateConfig();
 connect();
+setTimeout(() => { loadDesktopPrefs(true).catch(() => {}); }, 900);
 if (new URLSearchParams(location.search).get("action") === "attach") {
   setTimeout(() => openAttachSheet(), 350);
 }

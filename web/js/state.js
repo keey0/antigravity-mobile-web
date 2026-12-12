@@ -1,42 +1,50 @@
 export const HOME_DIR = "/data/data/com.termux/files/home";
-export const AGY_DIR = HOME_DIR;
-export const STORAGE_DIR = "/storage/emulated/0";
-export const PRESET_WORKSPACES = [HOME_DIR];
+export const AGY_DIR = HOME_DIR + "/workspace";
+export const AGENT_UI_DIR = HOME_DIR + "/agent-ui";
+export const PROJECTS_DIR = HOME_DIR + "/projects";
+export const OPENCODE_MOBILE_DIR = HOME_DIR + "/opencode-mobile";
+export const AI_DOCS_DIR = "/storage/emulated/0/AI相关文档";
+export const PRESET_WORKSPACES = [AGY_DIR, PROJECTS_DIR, AGENT_UI_DIR, OPENCODE_MOBILE_DIR];
 
-export const THEME_OPTIONS = ["morandi", "nordic", "liquid-glass", "art-deco", "graphite", "oled-ink", "warm-slate", "alabaster", "linen", "auto"];
-export const LIGHT_THEMES = new Set(["alabaster", "linen", "morandi", "nordic", "liquid-glass"]);
-export const ACCENT_OPTIONS = ["champagne", "mist-blue", "cobalt", "verdigris", "brass", "cinnabar", "iris", "mono"];
-export const ART_THEME_DEFAULT_ACCENT = {
-  "morandi": "mist-blue",
-  "nordic": "champagne",
-  "liquid-glass": "cobalt",
-  "art-deco": "champagne",
-};
+export const THEME_OPTIONS = ["glacier-light", "glacier-dark", "oled-ink", "alabaster", "graphite", "auto"];
+export const LIGHT_THEMES = new Set(["glacier-light", "alabaster"]);
+export const ACCENT_OPTIONS = ["glacier", "sky", "cobalt", "verdigris", "iris", "mono"];
+export const ART_THEME_DEFAULT_ACCENT = {};
 
 const LEGACY_THEME_MAP = {
-  dark: "graphite",
-  "aurora-night": "graphite",
-  obsidian: "graphite",
+  dark: "glacier-dark",
+  "aurora-night": "glacier-dark",
+  obsidian: "glacier-dark",
   "cyber-obsidian": "oled-ink",
-  light: "alabaster",
-  "aurora-day": "alabaster",
-  "warm-paper": "linen",
+  "warm-slate": "glacier-dark",
+  "art-deco": "glacier-dark",
+  light: "glacier-light",
+  "aurora-day": "glacier-light",
+  "warm-paper": "glacier-light",
+  "liquid-glass": "glacier-light",
+  linen: "glacier-light",
+  morandi: "glacier-light",
+  nordic: "glacier-light",
 };
 
 const LEGACY_ACCENT_MAP = {
-  nebula: "cobalt",
+  nebula: "glacier",
   indigo: "cobalt",
   cobalt: "cobalt",
   emerald: "verdigris",
-  teal: "verdigris",
-  aurora: "verdigris",
+  teal: "glacier",
+  aurora: "glacier",
   "aurora-lime": "verdigris",
-  sunset: "brass",
-  amber: "brass",
-  "royal-gold": "brass",
-  cyber: "cinnabar",
-  sakura: "cinnabar",
-  rose: "cinnabar",
+  sunset: "sky",
+  amber: "glacier",
+  "royal-gold": "glacier",
+  brass: "glacier",
+  champagne: "glacier",
+  "mist-blue": "sky",
+  cyber: "sky",
+  sakura: "sky",
+  rose: "sky",
+  cinnabar: "cobalt",
   violet: "iris",
   holo: "iris",
   graphite: "mono",
@@ -44,21 +52,29 @@ const LEGACY_ACCENT_MAP = {
 };
 
 export const DEFAULT_SETTINGS = {
-  theme: "graphite",
+  theme: "glacier-light",
   font: "normal",
   density: "normal",
-  accent: "cobalt",
+  accent: "glacier",
   wrap: true,
   expandThinking: false,
+  translateThinking: true,
+  translateTools: true,
   autoCollapseTools: true,
   insertMode: "direct",
   enterToSend: "auto",
   haptics: false,
+  autoCompact: true,
+  autoCompactPct: 45,
   bootRestore: true,
   autoApprove: true,
+  interfaceLayout: "software",
+  conversationWidth: "default",
+  artifactWidth: "default",
   defaultCwd: AGY_DIR,
   customWorkspaces: [],
   pinnedSessions: [],
+  favoriteModels: [],
   defaultModel: "",
   defaultModelName: "",
   defaultThoughtLevel: "",
@@ -70,13 +86,13 @@ export const DEFAULT_SETTINGS = {
   notifySound: true,
   notifyVibrate: true,
   screenWakeLock: false,
-  liquidGlass: false,
   motionEffects: true,
   cwdMigrated: true,
   accentMigratedV2: true,
   cleanLayoutV3: true,
   prismThemeV4: true,
   datumThemeV5: true,
+  glacierThemeV6: true,
 };
 
 export function loadSettings() {
@@ -84,23 +100,44 @@ export function loadSettings() {
     const raw = JSON.parse(localStorage.getItem("agy_settings_v1") || "{}");
     const merged = Object.assign({}, DEFAULT_SETTINGS, raw || {});
     if (!raw || !raw.cwdMigrated) {
-      if (!raw || !raw.defaultCwd) {
+      if (!raw || !raw.defaultCwd || raw.defaultCwd === HOME_DIR || raw.defaultCwd === DSH_DIR) {
         merged.defaultCwd = AGY_DIR;
       }
       merged.cwdMigrated = true;
     }
-    if (!raw || !raw.datumThemeV5) {
-      merged.theme = LEGACY_THEME_MAP[merged.theme] || merged.theme || "graphite";
-      merged.accent = LEGACY_ACCENT_MAP[merged.accent] || merged.accent || "cobalt";
-      merged.liquidGlass = false;
-      merged.datumThemeV5 = true;
+    if (!raw || !raw.glacierThemeV6) {
+      if (raw && raw.theme && !raw.prevThemeBeforeGlacier) {
+        merged.prevThemeBeforeGlacier = raw.theme;
+      }
+      if (raw && raw.accent && !raw.prevAccentBeforeGlacier) {
+        merged.prevAccentBeforeGlacier = raw.accent;
+      }
+      merged.theme = "glacier-light";
+      merged.accent = "glacier";
+      merged.glacierThemeV6 = true;
     }
-    if (!THEME_OPTIONS.includes(merged.theme)) merged.theme = "graphite";
-    if (!ACCENT_OPTIONS.includes(merged.accent)) merged.accent = "cobalt";
+    merged.theme = LEGACY_THEME_MAP[merged.theme] || merged.theme || "glacier-light";
+    merged.accent = LEGACY_ACCENT_MAP[merged.accent] || merged.accent || "glacier";
+    delete merged.liquidGlass;
+    if (!THEME_OPTIONS.includes(merged.theme)) merged.theme = "glacier-light";
+    if (!ACCENT_OPTIONS.includes(merged.accent)) merged.accent = "glacier";
     if (!Array.isArray(merged.customWorkspaces)) merged.customWorkspaces = [];
     if (!Array.isArray(merged.pinnedSessions)) merged.pinnedSessions = [];
+    merged.favoriteModels = Array.isArray(merged.favoriteModels)
+      ? Array.from(new Set(merged.favoriteModels.filter((x) => typeof x === "string" && x.trim())))
+      : [];
     if (!["direct", "queue"].includes(merged.insertMode)) merged.insertMode = "direct";
     if (!["auto", "button", "always"].includes(merged.enterToSend)) merged.enterToSend = "auto";
+    if (!["software", "knowledge"].includes(merged.interfaceLayout)) merged.interfaceLayout = "software";
+    if (!["narrow", "default", "wide"].includes(merged.conversationWidth)) merged.conversationWidth = "default";
+    if (!["default", "wide", "fill"].includes(merged.artifactWidth)) merged.artifactWidth = "default";
+    if (typeof merged.translateThinking !== "boolean") merged.translateThinking = true;
+    if (typeof merged.translateTools !== "boolean") merged.translateTools = true;
+    if (typeof merged.autoCompact !== "boolean") merged.autoCompact = true;
+    {
+      const pct = Math.round(Number(merged.autoCompactPct));
+      merged.autoCompactPct = Number.isFinite(pct) ? Math.min(95, Math.max(15, pct)) : 45;
+    }
     merged.accentMigratedV2 = true;
     merged.cleanLayoutV3 = true;
     merged.prismThemeV4 = true;
@@ -114,11 +151,15 @@ export function loadSettings() {
 export const settings = loadSettings();
 
 export function saveSettings() {
+  settings.favoriteModels = Array.isArray(settings.favoriteModels)
+    ? Array.from(new Set(settings.favoriteModels.filter((x) => typeof x === "string" && x.trim())))
+    : [];
   settings.cwdMigrated = true;
   settings.accentMigratedV2 = true;
   settings.cleanLayoutV3 = true;
   settings.prismThemeV4 = true;
   settings.datumThemeV5 = true;
+  settings.glacierThemeV6 = true;
   try { localStorage.setItem("agy_settings_v1", JSON.stringify(settings)); } catch {}
 }
 
@@ -131,6 +172,7 @@ export function resetSettingsToDefault() {
 export const state = {
   connected: false,
   busy: false,
+  historyDeferred: false,
   bgWaiting: false,
   bgRunning: false,
   bgTaskCount: 0,
@@ -161,6 +203,8 @@ export const state = {
   pendingAttachments: [],
   queuedPrompt: null, // 当前会话正在排队的发送载荷（与 queuedPrompts 同步）
   queuedPrompts: new Map(), // sessionId -> { rawText, fullText, promptBlocks, thumbs, isCompact }
+  queuedCompacts: new Map(), // sessionId -> { rawText, fullText, promptBlocks, thumbs, isCompact } 排队压缩
+  queuedCompact: null, // 当前会话正在排队的压缩载荷（与 queuedCompacts 同步）
   pendingRefillMsgId: "",
   currentArtifactText: "",
   modelSheetMode: "session",
@@ -291,7 +335,7 @@ export function svgIcon(name, size = 16) {
 }
 
 export function shortWs(p) {
-  if (!p) return "~/antigravity";
+  if (!p) return "~/workspace";
   if (p === HOME_DIR) return "~";
   if (p.startsWith(HOME_DIR + "/")) return "~/" + p.slice(HOME_DIR.length + 1);
   return p;
@@ -304,11 +348,53 @@ export function fmtSize(n) {
   return (n / 1048576).toFixed(1) + " MB";
 }
 
-export function fmtTokens(n) {
+export function fmtTokens(n, compact = false) {
   if (!n && n !== 0) return "—";
+  if (compact && n >= 999500) {
+    const m = n / 1000000;
+    return (m >= 10 ? Math.round(m) : Number(m.toFixed(1))) + "M";
+  }
   if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + "M";
   if (n >= 1000) return Math.round(n / 1000) + "k";
   return String(n);
+}
+
+/** Format context usage with thousand-level decimal precision (e.g. 302.4k, 1.05M). */
+export function fmtContextTokens(n) {
+  if (n == null || !Number.isFinite(n)) return "—";
+  const v = Math.max(0, n);
+  if (v >= 1000000) return (v / 1000000).toFixed(2).replace(/\.?0+$/, "") + "M";
+  if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+  return String(Math.round(v));
+}
+
+/** Format context window limit cleanly (e.g. 1048576 / 1000000 -> 1M, 200000 -> 200k). */
+export function fmtContextLimit(n) {
+  if (!n || !Number.isFinite(n)) return "";
+  if (n >= 1000000 && n < 1050000) return "1M";
+  if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+  if (n >= 1000) return Math.round(n / 1000) + "k";
+  return String(Math.round(n));
+}
+
+/** Format DSH-style throughput without trailing decimal at >= 10 tok/s. */
+export function fmtTps(tps) {
+  if (tps == null || !Number.isFinite(tps) || tps <= 0) return "";
+  return tps >= 10 ? String(Math.round(tps)) : String(Math.round(tps * 10) / 10);
+}
+
+/** Format cache hit percentage without rounding a partial hit up to 100%. */
+export function fmtHitPercent(cacheRead, promptDenom) {
+  if (!promptDenom || promptDenom <= 0) return null;
+  const ratio = Math.max(0, Math.min(1, cacheRead / promptDenom));
+  if (cacheRead >= promptDenom) return "100%";
+  const pct = ratio * 100;
+  const rounded = Math.round(pct);
+  if (rounded < 100) return `${rounded}%`;
+  const oneDec = Math.floor(pct * 10) / 10;
+  if (oneDec < 100) return `${oneDec}%`;
+  const twoDec = Math.floor(pct * 100) / 100;
+  return `${Math.min(twoDec, 99.99)}%`;
 }
 
 export function fmtDuration(ms) {
@@ -330,13 +416,15 @@ export function toast(text, level = "") {
   clearTimeout(toastTimer);
   clearTimeout(toastHideTimer);
   toastEl.textContent = text || "";
-  toastEl.className = "toast" + (level ? " " + level : "");
+  toastEl.className = "toast lg-glass" + (level ? " " + level : "");
   void toastEl.offsetWidth;
   toastEl.classList.add("is-open");
+  window.LiquidGlass?.refresh(toastEl);
   toastTimer = setTimeout(() => {
     if (shouldReduceMotion()) {
       toastEl.classList.remove("is-open", "closing");
       toastEl.classList.add("hidden");
+      window.LiquidGlass?.refresh(toastEl);
       return;
     }
     toastEl.classList.remove("is-open");
@@ -344,6 +432,7 @@ export function toast(text, level = "") {
     toastHideTimer = setTimeout(() => {
       toastEl.classList.remove("closing");
       toastEl.classList.add("hidden");
+      window.LiquidGlass?.refresh(toastEl);
     }, 220);
   }, 2600);
 }
@@ -442,6 +531,7 @@ export function openAnimatedLayer(el) {
   if (!el) return;
   clearClosingTimer(el);
   el.classList.remove("hidden", "closing", "is-open");
+  window.LiquidGlass?.refresh(el);
   void el.offsetWidth;
   requestAnimationFrame(() => el.classList.add("is-open"));
 }
@@ -453,6 +543,7 @@ export function closeAnimatedLayer(el, duration = 220) {
   if (shouldReduceMotion()) {
     el.classList.remove("closing");
     el.classList.add("hidden");
+    window.LiquidGlass?.refresh(el);
     return;
   }
   el.classList.add("closing");
@@ -460,14 +551,22 @@ export function closeAnimatedLayer(el, duration = 220) {
     closingTimers.delete(el);
     el.classList.remove("closing");
     el.classList.add("hidden");
+    window.LiquidGlass?.refresh(el);
   }, duration));
 }
 
 export function openSheet(sheetEl) {
   if (!sheetEl) return;
+  if (sheetEl.id === "sessions" && document.body.classList.contains("shell-desktop")) {
+    document.body.classList.remove("rail-collapsed");
+    sheetEl.classList.remove("hidden", "closing");
+    sheetEl.setAttribute("aria-modal", "false");
+    return;
+  }
   clearClosingTimer(sheetEl);
   const wasHidden = sheetEl.classList.contains("hidden") || sheetEl.classList.contains("closing");
   sheetEl.classList.remove("hidden", "closing");
+  window.LiquidGlass?.refresh(sheetEl);
   if (wasHidden && sheetEl.id) {
     if (!openStack.includes(sheetEl.id)) openStack.push(sheetEl.id);
     try { history.pushState({ agySheet: sheetEl.id }, ""); } catch {}
@@ -475,19 +574,23 @@ export function openSheet(sheetEl) {
 }
 
 export function closeSheet(sheetEl, fromPop = false) {
-  if (!sheetEl || sheetEl.classList.contains("hidden")) return;
+  if (!sheetEl) return;
+  if (sheetEl.id === "sessions" && document.body.classList.contains("shell-desktop")) return;
+  if (sheetEl.classList.contains("hidden")) return;
   clearClosingTimer(sheetEl);
   const idx = sheetEl.id ? openStack.lastIndexOf(sheetEl.id) : -1;
   if (idx >= 0) openStack.splice(idx, 1);
   if (shouldReduceMotion()) {
     sheetEl.classList.add("hidden");
     sheetEl.classList.remove("closing");
+    window.LiquidGlass?.refresh(sheetEl);
   } else {
     sheetEl.classList.add("closing");
     closingTimers.set(sheetEl, setTimeout(() => {
       closingTimers.delete(sheetEl);
       sheetEl.classList.add("hidden");
       sheetEl.classList.remove("closing");
+      window.LiquidGlass?.refresh(sheetEl);
     }, 240));
   }
   if (!fromPop && history.state?.agySheet === sheetEl.id) {
@@ -507,6 +610,21 @@ export function closeTopOverlayFromBack() {
   const att = $("attachSheet");
   if (att && !att.classList.contains("hidden")) {
     closeAnimatedLayer(att, 220);
+    return true;
+  }
+  const tm = $("thoughtMenu");
+  if (tm && !tm.classList.contains("hidden")) {
+    tm.classList.add("hidden");
+    const tp = $("thoughtPill");
+    if (tp) {
+      tp.classList.remove("is-open");
+      tp.setAttribute("aria-expanded", "false");
+    }
+    return true;
+  }
+  const pop = $("telemetryPopover");
+  if (pop && !pop.classList.contains("hidden")) {
+    pop.classList.add("hidden");
     return true;
   }
   const topId = openStack[openStack.length - 1];

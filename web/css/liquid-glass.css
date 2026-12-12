@@ -1,0 +1,948 @@
+/* ============================================================================
+ * Antigravity Glacier Liquid Glass (Restrained Frosted Chrome)
+ *
+ * Philosophy:
+ *   - Glass ONLY on floating chrome (topbar, composer dock, drawer, sheets,
+ *     popovers, floating pills, toast).
+ *   - Content surfaces (AI prose, user bubbles, process cards, code blocks,
+ *     settings cards) remain crisp solid surfaces for contrast & scroll speed.
+ *   - Light mode: classic pure white + subtle cool ice canvas + restrained cyan
+ *     refraction edge. Dark mode: classic obsidian near-black + crisp cyan rim.
+ *   - Chrome 101 compatible (no color-mix, no :has, no CSS nesting, no @layer).
+ * ========================================================================== */
+
+/* ---------- 1. Glass Tokens (Light Default & Dark Overrides) ---------- */
+:root,
+body.theme-light {
+  --lg-blur: 20px;
+  --lg-blur-lg: 28px;
+  --lg-sat: 1.75;
+  --lg-ambient:
+    radial-gradient(120% 60% at 50% -18%, rgba(14, 165, 233, .07), transparent 62%),
+    radial-gradient(72% 46% at 104% 106%, rgba(6, 182, 212, .045), transparent 64%);
+  --lg-bar: rgba(255, 255, 255, .74);
+  --lg-bar-top: rgba(255, 255, 255, .88);
+  --lg-dock: rgba(255, 255, 255, .66);
+  --lg-sheet: rgba(255, 255, 255, .84);
+  --lg-popover: rgba(255, 255, 255, .92);
+  --lg-pill: rgba(255, 255, 255, .74);
+  --lg-btn-glass: rgba(255, 255, 255, .44);
+  --lg-btn-glass-active: rgba(255, 255, 255, .72);
+  --lg-inner-chip: rgba(255, 255, 255, .56);
+  --lg-inner-chip-hover: rgba(255, 255, 255, .86);
+  --lg-rim: rgba(255, 255, 255, .94);
+  --lg-edge: rgba(255, 255, 255, .36);
+  --lg-cyan: rgba(34, 211, 238, .22);
+  --lg-hair: rgba(11, 18, 32, .08);
+  --lg-hair-soft: rgba(11, 18, 32, .05);
+  --lg-shadow: 0 10px 28px -18px rgba(11, 18, 32, .22), 0 1px 2px rgba(11, 18, 32, .04);
+  --lg-shadow-lg: 0 22px 54px -26px rgba(11, 18, 32, .24), 0 2px 8px rgba(11, 18, 32, .05);
+  --lg-bar-shadow: 0 8px 24px -22px rgba(11, 18, 32, .38);
+  --lg-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, .44) 0%,
+    rgba(255, 255, 255, .08) 34%,
+    rgba(255, 255, 255, 0) 62%,
+    rgba(34, 211, 238, .09) 100%
+  );
+  --lg-sheen-soft: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, .26) 0%,
+    rgba(255, 255, 255, 0) 46%,
+    rgba(34, 211, 238, .06) 100%
+  );
+  --lg-composer-glow:
+    radial-gradient(130% 90% at 8% 0%, rgba(255, 255, 255, .44), transparent 44%),
+    radial-gradient(120% 100% at 100% 100%, rgba(34, 211, 238, .09), transparent 56%);
+  --lg-bevel:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 -1px 0 var(--lg-edge),
+    inset 1px 0 0 rgba(255, 255, 255, .36),
+    inset -1px 0 0 var(--lg-cyan);
+  --lg-bevel-soft:
+    inset 0 0 0 .5px rgba(11, 18, 32, .07),
+    inset 0 1px 0 rgba(255, 255, 255, .65);
+  --lg-inner-glow:
+    inset 0 12px 24px -20px rgba(255, 255, 255, .92),
+    inset 0 -18px 28px -24px rgba(34, 211, 238, .24);
+  --lg-bottom-fade: linear-gradient(180deg, rgba(244, 248, 251, 0) 0%, rgba(244, 248, 251, .92) 48%, #F4F8FB 100%);
+}
+
+body:not(.theme-light) {
+  --lg-blur: 22px;
+  --lg-blur-lg: 30px;
+  --lg-sat: 1.6;
+  --lg-ambient:
+    radial-gradient(120% 60% at 50% -18%, rgba(34, 211, 238, .065), transparent 62%),
+    radial-gradient(72% 46% at 104% 106%, rgba(56, 189, 248, .035), transparent 64%);
+  --lg-bar: rgba(8, 11, 16, .78);
+  --lg-bar-top: rgba(8, 11, 16, .92);
+  --lg-dock: rgba(12, 17, 24, .72);
+  --lg-sheet: rgba(10, 14, 20, .86);
+  --lg-popover: rgba(12, 17, 24, .92);
+  --lg-pill: rgba(14, 20, 28, .78);
+  --lg-btn-glass: rgba(255, 255, 255, .07);
+  --lg-btn-glass-active: rgba(255, 255, 255, .14);
+  --lg-inner-chip: rgba(255, 255, 255, .06);
+  --lg-inner-chip-hover: rgba(255, 255, 255, .11);
+  --lg-rim: rgba(255, 255, 255, .17);
+  --lg-edge: rgba(255, 255, 255, .05);
+  --lg-cyan: rgba(34, 211, 238, .24);
+  --lg-hair: rgba(230, 241, 248, .095);
+  --lg-hair-soft: rgba(230, 241, 248, .06);
+  --lg-shadow: 0 12px 34px -20px rgba(0, 0, 0, .72), 0 1px 2px rgba(0, 0, 0, .28);
+  --lg-shadow-lg: 0 28px 68px -30px rgba(0, 0, 0, .86), 0 2px 10px rgba(0, 0, 0, .34);
+  --lg-bar-shadow: 0 10px 28px -24px rgba(0, 0, 0, .85);
+  --lg-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, .12) 0%,
+    rgba(255, 255, 255, .02) 34%,
+    rgba(255, 255, 255, 0) 62%,
+    rgba(34, 211, 238, .13) 100%
+  );
+  --lg-sheen-soft: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, .07) 0%,
+    rgba(255, 255, 255, 0) 46%,
+    rgba(34, 211, 238, .08) 100%
+  );
+  --lg-composer-glow:
+    radial-gradient(130% 90% at 8% 0%, rgba(255, 255, 255, .07), transparent 44%),
+    radial-gradient(120% 100% at 100% 100%, rgba(34, 211, 238, .11), transparent 56%);
+  --lg-bevel:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 -1px 0 var(--lg-edge),
+    inset 1px 0 0 rgba(255, 255, 255, .07),
+    inset -1px 0 0 var(--lg-cyan);
+  --lg-bevel-soft:
+    inset 0 0 0 .5px rgba(255, 255, 255, .10),
+    inset 0 1px 0 rgba(255, 255, 255, .08);
+  --lg-inner-glow:
+    inset 0 12px 24px -22px rgba(255, 255, 255, .18),
+    inset 0 -18px 30px -24px rgba(34, 211, 238, .28);
+  --lg-bottom-fade: linear-gradient(180deg, rgba(8, 11, 16, 0) 0%, rgba(8, 11, 16, .92) 48%, #080B10 100%);
+}
+body[data-theme="oled-ink"] {
+  --lg-bottom-fade: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, .94) 48%, #000000 100%);
+}
+body[data-theme="graphite"] {
+  --lg-bottom-fade: linear-gradient(180deg, rgba(17, 18, 20, 0) 0%, rgba(17, 18, 20, .92) 48%, #111214 100%);
+}
+body.theme-light[data-theme="alabaster"] {
+  --lg-bottom-fade: linear-gradient(180deg, rgba(245, 246, 248, 0) 0%, rgba(245, 246, 248, .92) 48%, #F5F6F8 100%);
+}
+
+/* ---------- 2. Clean Canvas & Under-Glass Scroll Flow ---------- */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--lg-ambient);
+}
+
+#appShell {
+  position: relative;
+  z-index: 1;
+}
+
+.workspace-col {
+  position: relative;
+  z-index: 1;
+}
+
+/* Messages scroll seamlessly beneath both the frosted topbar and composer */
+#chat {
+  height: 100%;
+  padding: calc(58px + var(--safe-t)) 14px calc(var(--composer-h, 108px) + 16px);
+}
+#msgs {
+  padding-top: 10px;
+  padding-bottom: 14px;
+}
+@media (min-width: 900px) {
+  #chat {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+  #msgs {
+    padding-top: 16px;
+    padding-bottom: 20px;
+  }
+}
+.chat-tail-pad {
+  display: none !important;
+}
+.typing {
+  margin-bottom: 8px;
+}
+
+/* ---------- 3. Unified Frosted Glass Topbar ---------- */
+.topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  height: calc(52px + var(--safe-t));
+  min-height: calc(52px + var(--safe-t));
+  padding: calc(7px + var(--safe-t)) 10px 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: var(--lg-bar);
+  background-image:
+    var(--lg-sheen-soft),
+    linear-gradient(180deg, var(--lg-bar-top) 0%, var(--lg-bar) 100%);
+  border-bottom: 1px solid var(--lg-hair);
+  box-shadow: inset 0 1px 0 var(--lg-rim), var(--lg-bar-shadow);
+  -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  transition: left .2s var(--ease-ios), background-color .18s ease, border-color .18s ease;
+}
+
+/* Keep empty new-session view airy: float only the corner buttons */
+body.is-empty-chat .topbar {
+  background-color: transparent;
+  background-image: none;
+  border-bottom-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+#btnMenu.lg-glass,
+.topbar-actions .icon-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--lg-btn-glass);
+  background-image: none;
+  box-shadow: var(--lg-bevel-soft);
+  color: var(--text-1);
+  transition: background-color 140ms ease, transform 140ms ease, color 140ms ease;
+}
+
+body.is-empty-chat #btnMenu.lg-glass,
+body.is-empty-chat .topbar-actions .icon-btn {
+  background-color: var(--lg-pill);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+}
+
+#btnMenu.lg-glass:hover,
+.topbar-actions .icon-btn:hover,
+#btnMenu.lg-glass:active,
+.topbar-actions .icon-btn:active {
+  background: var(--lg-btn-glass-active);
+  border-color: transparent;
+  color: var(--text-1);
+}
+#btnMenu.lg-glass:active,
+.topbar-actions .icon-btn:active {
+  transform: scale(.95);
+}
+
+.topbar-center.lg-glass {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  justify-content: center;
+  transition: opacity .18s ease, transform .22s var(--ease-ios);
+}
+body.is-empty-chat:not(.shell-desktop) .topbar-center.is-idle {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(.96);
+}
+.topbar-title {
+  color: var(--text-1);
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  text-shadow: none;
+}
+
+.topbar-actions.lg-glass {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (min-width: 1024px) {
+  body.shell-desktop #topbar {
+    left: 288px;
+    margin-left: 0 !important;
+    padding: 8px 18px;
+  }
+  body.shell-desktop.rail-collapsed #topbar {
+    left: 0;
+  }
+  body.shell-desktop .topbar-center.lg-glass {
+    justify-content: flex-start;
+    max-width: min(560px, 52vw);
+    padding: 0 6px;
+  }
+  body.shell-desktop #appShell {
+    height: 100%;
+  }
+  body.shell-desktop .rs-panel {
+    padding-top: 52px;
+  }
+}
+
+/* Floating connection banner & findbar sit neatly below fixed topbar */
+.connbanner.lg-glass {
+  position: fixed;
+  top: calc(58px + var(--safe-t));
+  left: 12px;
+  right: 12px;
+  z-index: 26;
+  border: 1px solid var(--err-line);
+  border-radius: 14px;
+  background-color: var(--lg-popover);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+}
+@media (min-width: 1024px) {
+  body.shell-desktop .connbanner.lg-glass {
+    left: 300px;
+    margin-left: 0 !important;
+  }
+  body.shell-desktop.rail-collapsed .connbanner.lg-glass {
+    left: 12px;
+  }
+}
+
+.findbar.lg-glass {
+  position: absolute;
+  top: calc(58px + var(--safe-t));
+  left: 12px;
+  right: 12px;
+  z-index: 24;
+  max-width: 760px;
+  margin: 0 auto;
+  border: 1px solid var(--lg-hair);
+  border-radius: 14px;
+  background-color: var(--lg-popover);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+}
+
+/* ---------- 4. Floating Composer Dock (Hero Glass Surface) ---------- */
+.composer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  padding: 6px 12px calc(10px + var(--safe-b));
+  background: transparent;
+  pointer-events: none;
+}
+.composer::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(44px + var(--safe-b));
+  z-index: -1;
+  background: var(--lg-bottom-fade);
+  pointer-events: none;
+}
+body.is-empty-chat .composer::before {
+  display: none;
+}
+.composer-card,
+.telemetry-bar,
+.queue-bar,
+.suggest-menu {
+  pointer-events: auto;
+}
+
+.composer-card.lg-glass {
+  position: relative;
+  border-radius: 24px;
+  border: 1px solid var(--lg-hair);
+  background-color: var(--lg-dock);
+  background-image: var(--lg-composer-glow), var(--lg-sheen);
+  box-shadow:
+    var(--lg-bevel),
+    var(--lg-inner-glow),
+    var(--lg-shadow-lg);
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+  overflow: hidden;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+.composer-card.lg-glass::before {
+  content: none;
+  display: none;
+}
+.composer-card.lg-glass:focus-within {
+  transform: none;
+  border-color: var(--accent-line);
+  box-shadow:
+    var(--lg-bevel),
+    var(--lg-inner-glow),
+    0 0 0 3px var(--accent-ring),
+    var(--lg-shadow-lg);
+}
+
+.composer-card .composer-input {
+  font-weight: 420;
+  letter-spacing: -.01em;
+  text-shadow: none;
+}
+.composer-card .composer-input::placeholder {
+  color: var(--text-3);
+  font-weight: 420;
+  text-shadow: none;
+}
+.composer-card .composer-toolbar {
+  border-top: 1px solid var(--lg-hair-soft);
+  padding: 6px 6px 2px;
+}
+
+/* Inner composer controls: clean flat-translucent pills (no nested blur, no 3D bevel) */
+.composer-card .cbar-icon-btn,
+.composer-card .model-pill.model-pill-inline,
+.composer-card .thought-pill {
+  height: 32px;
+  background-color: var(--lg-inner-chip);
+  background-image: none;
+  border: 1px solid var(--lg-hair-soft);
+  box-shadow: none;
+  color: var(--text-2);
+  text-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.composer-card .cbar-icon-btn {
+  width: 34px;
+  height: 34px;
+  background-color: transparent;
+  border-color: transparent;
+}
+.composer-card .cbar-icon-btn:hover,
+.composer-card .model-pill.model-pill-inline:hover,
+.composer-card .thought-pill:hover {
+  background-color: var(--lg-inner-chip-hover);
+  color: var(--text-1);
+}
+.composer-card .thought-pill.is-elevated {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+.composer-card .thought-pill.is-open {
+  background-color: var(--lg-inner-chip-hover);
+  border-color: var(--accent-line);
+  color: var(--text-1);
+}
+.composer-card .model-pill svg,
+.composer-card .thought-pill svg {
+  filter: none;
+}
+.composer-card .model-pill-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  text-shadow: none;
+}
+
+.send-btn,
+.stop-btn {
+  width: 36px;
+  height: 36px;
+}
+.send-face {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  background-color: var(--accent-deep);
+  background-image: var(--accent-grad);
+  color: var(--accent-ink);
+  box-shadow:
+    0 1px 3px rgba(14, 116, 144, .28),
+    inset 0 1px 0 rgba(255, 255, 255, .24);
+}
+.send-face::before {
+  content: none;
+  display: none;
+}
+.send-btn:disabled .send-face {
+  background-color: var(--lg-inner-chip);
+  background-image: none;
+  border: 1px solid var(--lg-hair-soft);
+  color: var(--text-3);
+  box-shadow: none;
+}
+.stop-face {
+  width: 36px;
+  height: 36px;
+  box-shadow: none;
+}
+
+.telemetry-bar {
+  margin-top: 6px;
+}
+.tel-pill {
+  background-color: var(--lg-inner-chip);
+  background-image: none;
+  border-color: var(--lg-hair-soft);
+  box-shadow: var(--lg-bevel-soft);
+  color: var(--text-2);
+  text-shadow: none;
+}
+.tel-pill:hover {
+  background-color: var(--lg-inner-chip-hover);
+  color: var(--text-1);
+}
+
+#approvalBar.approval-card.lg-glass {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--composer-h, 108px) + 8px);
+  z-index: 21;
+  max-width: 760px;
+  margin: 0 auto;
+  border: 1px solid var(--warn-line);
+  border-left: 3px solid var(--warn);
+  background-color: var(--lg-popover);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow-lg);
+  -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+}
+
+/* ---------- 5. Content Surfaces (Crisp Solid — Zero Fake 3D Glass) ---------- */
+.msg.user .bubble-user {
+  border-radius: 18px;
+  background-color: var(--bubble-user-bg);
+  background-image: var(--bubble-user-tint);
+  border: 1px solid var(--bubble-user-border);
+  box-shadow: none;
+  text-shadow: none;
+}
+.msg.user .bubble-user::before {
+  content: none;
+  display: none;
+}
+
+.proc-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border-1);
+  box-shadow: var(--shadow-xs);
+}
+.proc-card.is-running {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-xs);
+}
+
+/* ---------- 6. Floating Pills, Popovers, Menus & Sheets ---------- */
+#emptyMetaPill.lg-glass,
+.to-bottom.lg-glass,
+.toast.lg-glass {
+  border: 1px solid var(--lg-hair);
+  background-color: var(--lg-pill);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: blur(16px) saturate(1.6);
+  color: var(--text-1);
+  text-shadow: none;
+}
+.toast.lg-glass.warn { color: var(--warn); }
+.toast.lg-glass.error { color: var(--err); }
+
+.tel-popover.lg-glass,
+.thought-menu.lg-glass,
+.suggest-menu.lg-glass,
+.queue-bar.lg-glass {
+  border: 1px solid var(--lg-hair);
+  background-color: var(--lg-popover);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow-lg);
+  -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+}
+.queue-bar.lg-glass {
+  border-color: var(--accent-line);
+}
+
+.sheet-panel:not(.fullscreen-sheet).lg-glass,
+.action-panel.lg-glass {
+  border: 1px solid var(--lg-hair);
+  background-color: var(--lg-sheet);
+  background-image: var(--lg-sheen-soft);
+  box-shadow: var(--lg-bevel), var(--lg-shadow-lg);
+  -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+}
+.model-controls {
+  border-bottom-color: var(--lg-hair-soft);
+}
+.sheet-footer {
+  border-top-color: var(--lg-hair-soft);
+}
+
+/* Right Sidebar */
+.rs-panel {
+  border-left: 1px solid var(--lg-hair);
+  background-color: var(--lg-sheet);
+  background-image: var(--lg-sheen-soft);
+  -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  box-shadow:
+    inset 1px 0 0 var(--lg-rim),
+    -16px 0 48px -28px rgba(11, 18, 32, .26);
+}
+body:not(.theme-light) .rs-panel {
+  box-shadow:
+    inset 1px 0 0 var(--lg-rim),
+    -18px 0 52px -28px rgba(0, 0, 0, .82);
+}
+@media (max-width: 1023px) {
+  .rs-panel {
+    border-radius: 0;
+  }
+}
+.rs-doc-head {
+  background: transparent;
+  border-bottom-color: var(--lg-hair-soft);
+}
+.rs-doc-body {
+  background: transparent;
+}
+.rs-tabbar {
+  border-bottom-color: var(--lg-hair-soft);
+}
+
+/* ---------- 7. Left Drawer (#sessions · Flush Edge + Clean Frost) ---------- */
+@media (max-width: 1023px) {
+  #sessions.drawer-layer {
+    padding: 0;
+  }
+  #sessions.drawer-layer .drawer.fullscreen-drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: auto;
+    height: 100%;
+    width: min(86vw, 320px);
+    max-width: calc(100vw - 44px);
+    border-radius: 0;
+    border-top: none;
+    border-bottom: none;
+    border-left: none;
+    border-right: 1px solid var(--lg-hair);
+    background-color: var(--lg-sheet);
+    background-image: var(--lg-sheen-soft);
+    -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+    backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+    box-shadow:
+      18px 0 48px -28px rgba(11, 18, 32, .28),
+      inset -1px 0 0 var(--lg-cyan);
+    overflow: hidden;
+  }
+  body:not(.theme-light) #sessions.drawer-layer .drawer.fullscreen-drawer {
+    box-shadow:
+      20px 0 52px -28px rgba(0, 0, 0, .88),
+      inset -1px 0 0 var(--lg-cyan);
+  }
+  #sessions .drawer-shell {
+    padding: calc(12px + var(--safe-t)) 14px calc(12px + var(--safe-b));
+  }
+}
+
+@media (min-width: 1024px) {
+  body.shell-desktop #sessions.sheet {
+    background-color: var(--surface-1);
+    background-image: none;
+    border-right: 1px solid var(--border-1);
+    box-shadow: none;
+  }
+  body.shell-desktop #sessions .drawer.fullscreen-drawer {
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+#sessions .drawer-search-wrap,
+#sessions .drawer-quota-card,
+#sessions .drawer-mini-btn {
+  background: var(--lg-inner-chip);
+  border-color: var(--lg-hair);
+  box-shadow: none;
+}
+#sessions .drawer-item-btn {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+#sessions .drawer-item-btn:hover {
+  background: var(--lg-btn-glass);
+}
+#sessions .drawer-item-btn.active {
+  background: var(--accent-soft-solid);
+  border-color: var(--accent-line);
+}
+#sessions .drawer-new-cta {
+  background-color: var(--text-1);
+  background-image: none;
+  color: var(--surface-1);
+  box-shadow: 0 1px 2px rgba(11, 18, 32, .16);
+}
+#sessions .drawer-new-cta svg {
+  color: var(--accent-3);
+}
+
+/* ---------- 8. Settings Sheet (#appearance · Clean Header + Flat Solid Cards) ---------- */
+@media (max-width: 1023px) {
+  #appearance.sheet .sheet-panel.settings-panel.fullscreen-sheet {
+    background-color: var(--canvas);
+    background-image: var(--lg-ambient);
+    box-shadow: none !important;
+  }
+  #appearance .settings-topbar.lg-glass {
+    position: relative;
+    margin: 0;
+    min-height: calc(52px + var(--safe-t));
+    padding: calc(7px + var(--safe-t)) 12px 7px;
+    border-radius: 0;
+    border: 0;
+    border-bottom: 1px solid var(--lg-hair);
+    background-color: var(--lg-bar);
+    background-image: var(--lg-sheen-soft);
+    box-shadow: inset 0 1px 0 var(--lg-rim);
+    -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+    backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  }
+  #appearance .sheet-body.settings-scroll.last {
+    padding-top: 12px;
+  }
+}
+
+@media (min-width: 1024px) {
+  body.shell-desktop #appearance.sheet .sheet-panel.settings-panel.fullscreen-sheet.lg-glass {
+    border: 1px solid var(--lg-hair);
+    border-radius: 24px;
+    background-color: var(--lg-sheet);
+    background-image: var(--lg-sheen-soft);
+    box-shadow: var(--lg-bevel), var(--lg-shadow-lg);
+    -webkit-backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+    backdrop-filter: blur(var(--lg-blur-lg)) saturate(var(--lg-sat));
+  }
+  body.shell-desktop .settings-topbar.lg-glass {
+    box-shadow: none !important;
+    background: transparent;
+    background-image: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-bottom: 1px solid var(--lg-hair-soft);
+  }
+  body.shell-desktop .settings-rail {
+    background: var(--fill-subtle);
+    border-right-color: var(--lg-hair-soft);
+  }
+}
+
+/* Inner cards stay crisp solid surfaces */
+#appearance .set-card,
+#appearance .sd-card,
+#settingsAccountCard,
+.settings-profile-card {
+  background-color: var(--surface-1);
+  background-image: none;
+  border-color: var(--border-1);
+  box-shadow: none;
+}
+
+.theme-card,
+.accent-card,
+.c-card,
+.c-list-row,
+.c-model-row,
+.slash-item {
+  background-color: var(--surface-1);
+  border-color: var(--border-1);
+  box-shadow: none;
+}
+
+/* ---------- 9. Unified Theme List Styles ---------- */
+#appearance .theme-list-card {
+  padding: 0 !important;
+}
+.theme-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+.theme-list-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 11px 14px;
+  text-align: left;
+  background: transparent;
+  transition: background-color .15s ease, transform .16s var(--ease-tactile);
+}
+.theme-list-row + .theme-list-row {
+  border-top: 1px solid var(--border-1);
+}
+.theme-list-row:active {
+  transform: scale(.992);
+  background: var(--surface-2);
+}
+.theme-list-row.active {
+  background: var(--accent-soft-solid);
+}
+.theme-list-row .theme-swatch {
+  flex: none;
+  width: 54px;
+  height: 36px;
+  border-radius: 8px;
+  padding: 5px;
+}
+.theme-list-row .ts-bub { height: 5px; }
+.theme-list-row .ts-code { height: 7px; }
+.theme-list-row .ts-bar { height: 5px; }
+.theme-list-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.theme-list-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.theme-list-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-1);
+  line-height: 1.25;
+}
+.theme-list-mode {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-1);
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.theme-list-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.theme-list-check {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-2);
+  display: grid;
+  place-items: center;
+  color: transparent;
+  transition: border-color .16s, background-color .16s, color .16s;
+}
+.theme-list-row.active .theme-list-check {
+  border-color: transparent;
+  background-color: var(--accent-deep);
+  background-image: var(--accent-grad);
+  color: var(--accent-ink);
+}
+
+/* ---------- 10. Accessibility Fallbacks & Desktop Scrollbars ---------- */
+@media (prefers-reduced-transparency: reduce) {
+  .topbar,
+  .composer-card.lg-glass,
+  .sheet-panel:not(.fullscreen-sheet).lg-glass,
+  .action-panel.lg-glass,
+  .rs-panel,
+  #sessions.drawer-layer .drawer.fullscreen-drawer,
+  .tel-popover.lg-glass,
+  .thought-menu.lg-glass,
+  .suggest-menu.lg-glass,
+  .queue-bar.lg-glass,
+  .findbar.lg-glass,
+  #approvalBar.approval-card.lg-glass,
+  .connbanner.lg-glass,
+  #emptyMetaPill.lg-glass,
+  .to-bottom.lg-glass,
+  .toast.lg-glass,
+  #appearance .settings-topbar.lg-glass {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    background-color: var(--surface-1) !important;
+    background-image: none !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  .settings-main::-webkit-scrollbar,
+  .sheet-body::-webkit-scrollbar,
+  #chat::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .settings-main::-webkit-scrollbar-track,
+  .sheet-body::-webkit-scrollbar-track,
+  #chat::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .settings-main::-webkit-scrollbar-thumb,
+  .sheet-body::-webkit-scrollbar-thumb,
+  #chat::-webkit-scrollbar-thumb {
+    background: rgba(130, 140, 158, .24);
+    border-radius: 999px;
+  }
+  .settings-main::-webkit-scrollbar-thumb:hover,
+  .sheet-body::-webkit-scrollbar-thumb:hover,
+  #chat::-webkit-scrollbar-thumb:hover {
+    background: rgba(130, 140, 158, .42);
+  }
+}

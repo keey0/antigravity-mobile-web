@@ -1,7 +1,7 @@
 import {
   $, el, esc, svgIcon, shortWs, fmtSize, copyText, toast, shouldReduceMotion,
   openSheet, closeSheet,
-  state, settings, HOME_DIR, AGY_DIR, STORAGE_DIR
+  state, settings, HOME_DIR, AGY_DIR, AGENT_UI_DIR, AI_DOCS_DIR
 } from "./state.js";
 import { mdWithHeadings, markdownToPlainText, renderDiffHtml } from "./markdown.js";
 import { openImageViewer } from "./modals.js";
@@ -28,7 +28,17 @@ export function setSidebarHooks(next) {
   sb.hooks = Object.assign(sb.hooks, next || {});
 }
 
-export function resolveDocPath(raw) {
+function dirName(p) {
+  const s = String(p || "").replace(/\/+$/, "");
+  const idx = s.lastIndexOf("/");
+  return idx > 0 ? s.slice(0, idx) : "";
+}
+
+function isDoclibRelPath(s) {
+  return /^(?:_AI工作区|0\d_[^/]+)\//.test(s);
+}
+
+export function resolveDocPath(raw, fromPath = "") {
   const s = String(raw || "").trim();
   if (!s) return "";
   if (s.startsWith("file://")) {
@@ -38,8 +48,14 @@ export function resolveDocPath(raw) {
   if (s === "~") return HOME_DIR;
   if (s.startsWith("~/")) return HOME_DIR + s.slice(1);
   if (s.startsWith("/")) return s;
+  const rel = s.replace(/^\.\//, "");
+  if (isDoclibRelPath(rel)) return AI_DOCS_DIR.replace(/\/+$/, "") + "/" + rel;
+  if (fromPath) {
+    const fd = dirName(fromPath);
+    if (fd) return fd + "/" + rel;
+  }
   const base = (state.sessionCwd || settings.defaultCwd || AGY_DIR).replace(/\/+$/, "");
-  return base + "/" + s.replace(/^\.\//, "");
+  return base + "/" + rel;
 }
 
 function baseName(p) {
@@ -183,17 +199,17 @@ export function extractSessionDocs() {
     if (m.role !== "assistant") continue;
     (m.tools || []).forEach((t) => {
       const sum = t.summary || "";
-      if (sum && !/\s/.test(sum) && /\.[A-Za-z0-9]{1,8}$/.test(sum)) {
+      if (sum && !/\s/.test(sum) && sum.includes("/") && /\.[A-Za-z0-9]{1,8}$/.test(sum)) {
         add(sum, t.name || "工具文件", false);
       }
     });
     const txt = String(m.text || "");
     let match;
     while ((match = pathRe.exec(txt)) !== null) {
-      const candidate = match[1] || match[2];
-      if (candidate && !candidate.includes("..")) {
-        add(candidate, "对话提及", false);
-      }
+      const candidate = match[1] ? ("file://" + match[1]) : match[2];
+      if (!candidate || candidate.includes("..")) continue;
+      if (!match[1] && !candidate.includes("/")) continue;
+      add(candidate, "对话提及", false);
     }
   }
   return docs;
@@ -308,8 +324,10 @@ function getRootPresets() {
   const curWs = state.sessionCwd || settings.defaultCwd || AGY_DIR;
   const presets = [
     { label: "当前工作区", path: curWs },
-    { label: "主目录 (~)", path: HOME_DIR },
-    { label: "手机存储", path: STORAGE_DIR },
+    { label: "AI相关文档", path: AI_DOCS_DIR },
+    { label: "~/workspace", path: AGY_DIR },
+    { label: "~/projects", path: HOME_DIR + "/projects" },
+    { label: "~/agent-ui", path: AGENT_UI_DIR },
   ];
   const seen = new Set();
   return presets.filter((p) => {
@@ -664,8 +682,10 @@ function renderSidebarBody() {
 function formatDocMeta(tab) {
   const metaParts = [];
   if (tab.loading) metaParts.push("加载中…");
-  else if (tab.error) metaParts.push(tab.error);
-  else {
+  else if (tab.error) {
+    metaParts.push(tab.error);
+    if (tab.subtitle) metaParts.push(tab.subtitle);
+  } else {
     if (tab.subtitle) metaParts.push(tab.subtitle);
     if (tab.isImage && tab.imgW && tab.imgH) metaParts.push(`${tab.imgW} × ${tab.imgH}`);
     if (tab.fileSize) metaParts.push(fmtSize(tab.fileSize));
@@ -894,33 +914,74 @@ function loadTabContent(tab) {
     return;
   }
 
-  const qs = `path=${encodeURIComponent(tab.path)}` + (isSvgRaw ? "&rawText=1" : "");
-  fetch(`/api/workspace/read?${qs}`, { cache: "no-store" })
-    .then((r) => r.json())
-    .then((res) => {
-      tab.loading = false;
-      if (!res?.ok) tab.error = res?.error || "文件不可访问或不存在";
-      else {
-        if (res.path) tab.diskPath = res.path;
-        if (res.size != null) tab.fileSize = res.size;
-        if (res.isImage) {
-          tab.isImage = true;
-          tab.rawUrl = res.rawUrl || `/api/workspace/raw?path=${encodeURIComponent(tab.diskPath || tab.path)}`;
-        } else {
-          tab.content = res.content || "";
-          if (!isSvgRaw && isImageName(tab.path)) {
+  const rawHint = (tab.rawPath && !tab.rawPath.startsWith("/") && !tab.rawPath.startsWith("~/") && !/^file:\/\//i.test(tab.rawPath))
+    ? tab.rawPath : "";
+  const curCwd = state.sessionCwd || settings.defaultCwd || AGY_DIR;
+  const buildQs = (p) => {
+    let qs = `path=${encodeURIComponent(p)}` + (isSvgRaw ? "&rawText=1" : "");
+    if (rawHint) qs += `&raw=${encodeURIComponent(rawHint)}`;
+    if (tab.fromPath) qs += `&from=${encodeURIComponent(tab.fromPath)}`;
+    if (curCwd) qs += `&cwd=${encodeURIComponent(curCwd)}`;
+    return qs;
+  };
+  const fallbackPaths = [];
+  if (rawHint && !rawHint.includes("..")) {
+    const rel = rawHint.replace(/^\.\//, "");
+    const bases = [
+      tab.fromPath ? dirName(tab.fromPath) : "",
+      curCwd,
+      AI_DOCS_DIR,
+      HOME_DIR,
+      AGY_DIR,
+    ];
+    const seen = new Set([tab.path]);
+    bases.forEach((b) => {
+      if (!b) return;
+      const cand = b.replace(/\/+$/, "") + "/" + rel;
+      if (!seen.has(cand)) {
+        seen.add(cand);
+        fallbackPaths.push(cand);
+      }
+    });
+  }
+  const tryRead = (paths, idx) => {
+    const p = paths[idx];
+    fetch(`/api/workspace/read?${buildQs(p)}`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((res) => {
+        if (!res?.ok && idx + 1 < paths.length) {
+          tryRead(paths, idx + 1);
+          return;
+        }
+        tab.loading = false;
+        if (!res?.ok) tab.error = res?.error || "文件不可访问或不存在";
+        else {
+          if (res.path) {
+            tab.path = res.path;
+            tab.diskPath = res.path;
+            tab.subtitle = shortWs(res.path);
+          }
+          if (res.size != null) tab.fileSize = res.size;
+          if (res.isImage) {
             tab.isImage = true;
-            tab.rawUrl = `/api/workspace/raw?path=${encodeURIComponent(tab.diskPath || tab.path)}`;
+            tab.rawUrl = res.rawUrl || `/api/workspace/raw?path=${encodeURIComponent(tab.diskPath || tab.path)}`;
+          } else {
+            tab.content = res.content || "";
+            if (!isSvgRaw && isImageName(tab.path)) {
+              tab.isImage = true;
+              tab.rawUrl = `/api/workspace/raw?path=${encodeURIComponent(tab.diskPath || tab.path)}`;
+            }
           }
         }
-      }
-      if (sb.activeTabId === tab.id) renderDocTab(tab);
-    })
-    .catch(() => {
-      tab.loading = false;
-      tab.error = "网络错误";
-      if (sb.activeTabId === tab.id) renderDocTab(tab);
-    });
+        if (sb.activeTabId === tab.id) renderDocTab(tab);
+      })
+      .catch(() => {
+        tab.loading = false;
+        tab.error = "网络错误";
+        if (sb.activeTabId === tab.id) renderDocTab(tab);
+      });
+  };
+  tryRead([tab.path, ...fallbackPaths], 0);
 }
 
 export function openArtifactInSidebar(sessionId, file) {
@@ -935,8 +996,9 @@ export function openArtifactInSidebar(sessionId, file) {
   loadTabContent(tab);
 }
 
-export function openFileInSidebar(title, rawPath) {
-  const resolved = resolveDocPath(rawPath);
+export function openFileInSidebar(title, rawPath, opts = {}) {
+  const fromPath = opts?.fromPath || "";
+  const resolved = resolveDocPath(rawPath, fromPath);
   if (!resolved) return;
   const artHit = (state.env?.artifacts || []).find((a) => a.name === rawPath || a.relPath === rawPath);
   if (artHit && !String(rawPath).includes("/") && state.sessionId) {
@@ -949,6 +1011,8 @@ export function openFileInSidebar(title, rawPath) {
     title: title || baseName(resolved) || resolved,
     subtitle: shortWs(resolved),
     path: resolved,
+    rawPath: String(rawPath || "").trim(),
+    fromPath,
   });
   loadTabContent(tab);
 }
@@ -1137,7 +1201,9 @@ export function initSidebar() {
     const docBtn = e.target.closest("[data-doc-path]");
     if (docBtn) {
       const p = docBtn.getAttribute("data-doc-path");
-      if (p) openFileInSidebar(baseName(p), p);
+      const curTab = sb.tabs.find((t) => t.id === sb.activeTabId);
+      const fromPath = curTab ? getTabDiskPath(curTab) : "";
+      if (p) openFileInSidebar(baseName(p), p, { fromPath });
     }
   });
 }
